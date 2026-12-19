@@ -1,0 +1,126 @@
+// Pruebas de supabase/esquema.sql contra un Postgres local.
+// Uso: PG_URL=postgres://usuario:clave@127.0.0.1/base PG_MODULE=/ruta/a/pg node --test pruebas/servidor.test.mjs
+// El usuario necesita poder hacer "set role anon" (el rol que usa el navegador en Supabase) y, para la prueba
+// del reloj, poder cambiar br_salas sin RLS (por ejemplo: grant all on br_salas to usuario; alter role usuario bypassrls).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as G from '../logic.js';
+import { decidir } from '../ai.js';
+const pg = (await import(process.env.PG_MODULE || 'pg')).default;
+const db = new pg.Client({ connectionString: process.env.PG_URL });
+await db.connect();
+const rngSeed = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+// llamada como la haría el navegador: con el rol anon
+async function rpc(fn, args) {
+  await db.query('set role anon');
+  try {
+    const nombres = Object.keys(args);
+    const sql = `select ${fn}(${nombres.map((k, i) => `${k} => $${i + 1}`).join(', ')}) as r`;
+    const vals = Object.values(args).map(v => (v && typeof v === 'object') ? JSON.stringify(v) : v);
+    return (await db.query(sql, vals)).rows[0].r;
+  } finally { await db.query('reset role'); }
+}
+const limpia = f => f.map(b => ({ id: b.id, celdas: b.celdas }));
+
+test('el navegador no puede leer las tablas ni las funciones internas', async () => {
+  await db.query('set role anon');
+  try {
+    await assert.rejects(db.query('select * from br_jugadores'), /permission denied/);
+    await assert.rejects(db.query("select br_cambiar_turno('ABCD')"), /permission denied/);
+  } finally { await db.query('reset role'); }
+});
+
+test('el servidor rechaza flotas mal puestas', async () => {
+  const f = G.colocarFlota(6, rngSeed(1));
+  await assert.rejects(rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: limpia(f).slice(0, 3) }), /4 barcos/);
+  const mala = limpia(f); mala[3] = { id: 'lancha', celdas: [[6, 6], [7, 6]] };
+  await assert.rejects(rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: mala }), /se sale|tocarse/);
+  const pegada = [
+    { id: 'portaaviones', celdas: [[0, 0], [1, 0], [2, 0], [3, 0]] },
+    { id: 'fragata', celdas: [[0, 1], [1, 1], [2, 1]] },
+    { id: 'submarino', celdas: [[-5, -5], [-4, -5], [-3, -5]] },
+    { id: 'lancha', celdas: [[5, 5], [5, 4]] }];
+  await assert.rejects(rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: pegada }), /tocarse/);
+  const torcida = structuredClone(pegada); torcida[1].celdas = [[0, 3], [1, 3], [3, 3]];
+  await assert.rejects(rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: torcida }), /línea/);
+  await assert.rejects(rpc('br_crear_sala', { p_apodo: '', p_rango: 2, p_reloj: false, p_flota: limpia(f) }), /apodo/);
+});
+
+test('turnos, energía, código equivocado y una sala llena', async () => {
+  const a = await rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: limpia(G.colocarFlota(6, rngSeed(2))) });
+  assert.match(a.codigo, /^[A-Z]{4}$/);
+  const info = await rpc('br_info_sala', { p_codigo: a.codigo.toLowerCase() });
+  assert.equal(info.rango, 2); assert.equal(info.anfitrion, 'Ana'); assert.equal(info.estado, 'esperando');
+  const b = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Beto', p_flota: limpia(G.colocarFlota(6, rngSeed(3))) });
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: limpia(G.colocarFlota(6, rngSeed(4))) }), /dos jugadores/);
+  await assert.rejects(rpc('br_estado', { p_codigo: a.codigo, p_token: '00000000-0000-0000-0000-000000000000' }), /No encontré/);
+  const ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  assert.equal(ea.mi_turno, true); assert.equal(ea.yo.energia, 16); assert.equal(ea.rival.apodo, 'Beto');
+  assert.deepEqual(ea.rival.barcos, []); // la flota rival no viaja al navegador
+  assert.equal(JSON.stringify(ea).includes(b.token), false);
+  await assert.rejects(rpc('br_disparar', { p_codigo: a.codigo, p_token: b.token, p_lineas: [G.vertical(0)] }), /No es tu turno/);
+  await assert.rejects(rpc('br_disparar', { p_codigo: a.codigo, p_token: a.token, p_lineas: [G.conPendiente(G.fr(1, 2), G.fr(0))] }), /enteros/);
+  await assert.rejects(rpc('br_disparar', { p_codigo: a.codigo, p_token: a.token, p_lineas: [G.vertical(0), G.vertical(1)] }), /ráfagas/);
+  await rpc('br_disparar', { p_codigo: a.codigo, p_token: a.token, p_lineas: [G.horizontal(G.fr(0))] });
+  await rpc('br_pasar', { p_codigo: a.codigo, p_token: b.token });
+  const ea2 = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  assert.equal(ea2.yo.energia, 11); // 16 − 13 + 8
+  await assert.rejects(rpc('br_disparar', { p_codigo: a.codigo, p_token: a.token, p_lineas: [G.horizontal(G.fr(1))] }), /cuesta 13/);
+});
+
+test('el reloj pasa el turno a los 40 segundos', async () => {
+  const a = await rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 1, p_reloj: true, p_flota: limpia(G.colocarFlota(4, rngSeed(5))) });
+  const b = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Beto', p_flota: limpia(G.colocarFlota(4, rngSeed(6))) });
+  let e = await rpc('br_estado', { p_codigo: a.codigo, p_token: b.token });
+  assert.equal(e.mi_turno, false); assert.ok(e.segundos >= 39);
+  await db.query("update br_salas set turno_desde = now() - interval '60 seconds' where codigo = $1", [a.codigo]);
+  e = await rpc('br_estado', { p_codigo: a.codigo, p_token: b.token });
+  assert.equal(e.mi_turno, true);
+  assert.equal(e.eventos.at(-1).tipo, 'tiempo');
+});
+
+// La misma partida, jugada a la vez en el servidor y con las reglas del navegador: deben coincidir.
+for (const rango of [1, 2, 3]) test(`el servidor y logic.js dan lo mismo en una partida entera (rango ${rango})`, async () => {
+  const r = rngSeed(100 + rango);
+  const S = G.crearPartida({ rango, rng: r, reloj: false });
+  S.nivelDe = { jugador: 'dificil', maquina: 'normal' };
+  const N = S.N;
+  const a = await rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: rango, p_reloj: false, p_flota: limpia(S.lados.jugador.flota) });
+  const b = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Beto', p_flota: limpia(S.lados.maquina.flota) });
+  const tok = { jugador: a.token, maquina: b.token };
+  G.comenzar(S);
+  let jugadas = 0, rafagas = 0;
+  while (S.fase === 'jugando' && jugadas < 300) {
+    const lado = S.turno;
+    const d = decidir(S, r, lado);
+    if (d.pasar) { G.pasar(S); await rpc('br_pasar', { p_codigo: a.codigo, p_token: tok[lado] }); }
+    else {
+      if (d.lineas.length === 2) rafagas++;
+      const loc = G.disparar(S, d.lineas);
+      const srv = await rpc('br_disparar', { p_codigo: a.codigo, p_token: tok[lado], p_lineas: d.lineas });
+      assert.equal(srv.costo, loc.costo);
+      const orden = ps => ps.map(p => `${p.x},${p.y}:${p.res}`).sort().join(' ');
+      assert.equal(orden(srv.puntos), orden(loc.puntos));
+      assert.deepEqual(srv.hundidos, loc.hundidos);
+      if (S.fase === 'jugando') G.terminarTurno(S);
+    }
+    jugadas++;
+    const e = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+    assert.deepEqual(e.yo.marcas, S.lados.jugador.marcas);
+    assert.deepEqual(e.rival.marcas, S.lados.maquina.marcas);
+    assert.equal(e.yo.energia, S.lados.jugador.energia);
+    assert.equal(e.rival.energia, S.lados.maquina.energia);
+    assert.equal(e.yo.cartas, S.lados.jugador.cartas);
+    assert.equal(e.rival.cartas, S.lados.maquina.cartas);
+    assert.equal(e.estado, S.fase === 'fin' ? 'fin' : 'jugando');
+    if (e.estado === 'jugando') { assert.equal(e.mi_turno, S.turno === 'jugador'); assert.equal(e.ronda, S.ronda); }
+    else assert.equal(e.ganador, S.ganador === 'jugador' ? 'yo' : 'rival');
+  }
+  assert.equal(S.fase, 'fin');
+  const fin = await rpc('br_estado', { p_codigo: a.codigo, p_token: b.token });
+  assert.equal(fin.rival.barcos.length, 4); // al terminar se revela la flota
+  console.log(`  rango ${rango}: ${jugadas} jugadas, ${rafagas} ráfagas, ganó ${S.ganador}`);
+});
+
+test.after(() => db.end());

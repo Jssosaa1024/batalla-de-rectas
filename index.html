@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Batalla de Rectas</title>
+<meta name="claude:search" content="Prototipo de un juego de batalla naval en el plano cartesiano para practicar la ecuación de la recta. El jugador esconde su flota en puntos enteros y dispara rectas como x = a, y = b o y = mx + b contra una máquina rival de tres niveles. Cada recta cuesta tanta energía como puntos enteros del tablero toque. Se ve como un cuaderno cuadriculado con barcos dibujados a lápiz.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Kalam:wght@700&family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#fbfaf3,#141d28);--paper:light-dark(#fffef9,#1a2533);--panel:light-dark(#ffffff,#1f2c3c);
+  --grid:light-dark(#d5e4f3,#263a52);--grid2:light-dark(#9fc0e4,#3d5a7c);--line:light-dark(#e3dccb,#2c3d52);
+  --ink:light-dark(#1d2a39,#e8eef5);--soft:light-dark(#566578,#a2b3c6);
+  --blue:light-dark(#1c5fd1,#6fa8ff);--red:light-dark(#d3342a,#ff6f61);--violet:light-dark(#7446cf,#b99cff);
+  --margin:light-dark(#ef9a9a,#7b3944);--hi:light-dark(#fff3a8,#4a4320)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 "Patrick Hand","Comic Sans MS","Segoe Print",system-ui,sans-serif;overflow-x:clip;
+  background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px}
+button,input{font:inherit;color:inherit}
+header{border-bottom:2px solid var(--margin);background:var(--paper);padding:14px 16px 10px}
+header .in{max-width:1240px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px}
+h1{font:700 clamp(32px,6vw,48px)/1.05 Kalam,"Patrick Hand",cursive;margin:0;color:var(--blue)}
+h1 span{color:var(--red)}
+header p{margin:0;color:var(--soft)}
+main{max-width:1240px;margin:0 auto;padding:16px}
+h2{font:700 26px/1.1 Kalam,cursive;margin:0 0 8px}
+h3{font-size:20px;margin:14px 0 6px;font-weight:400}
+.hoja{background:var(--paper);border:1.5px solid var(--line);border-radius:6px;padding:16px;box-shadow:0 2px 0 var(--line)}
+svg{display:block;width:100%;height:auto;touch-action:manipulation;user-select:none}
+.prep{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:860px){.prep{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}}
+.prep .mapa{max-width:440px;margin:0 auto;width:100%}
+fieldset{border:0;margin:0 0 6px;padding:0}
+legend{font-size:20px;padding:0;margin-bottom:6px}
+.opc{display:grid;gap:8px}
+.opc label{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border:1.5px solid var(--line);border-radius:8px;cursor:pointer;background:var(--panel)}
+.opc label:has(input:checked){border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+.opc input{margin-top:6px;width:18px;height:18px;accent-color:var(--blue)}
+.opc small{display:block;color:var(--soft);font-size:16px;line-height:1.3}
+.fila{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.seg{display:inline-flex;border:1.5px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel)}
+.seg label{position:relative;padding:8px 14px;min-height:44px;display:flex;align-items:center;cursor:pointer;border-inline-start:1.5px solid var(--line)}
+.seg label:first-child{border:0}
+.seg input{position:absolute;opacity:0;pointer-events:none}
+.seg label:has(input:checked){background:var(--blue);color:#fff}
+.seg label:has(input:focus-visible){outline:3px solid var(--blue);outline-offset:-3px}
+.btn{min-height:46px;padding:8px 18px;border-radius:8px;border:1.5px solid var(--ink);background:var(--panel);cursor:pointer;font-size:19px}
+.btn.pri{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.peligro{background:var(--red);border-color:var(--red);color:#fff}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.chk{display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer}
+.chk input{width:20px;height:20px;accent-color:var(--blue)}
+ul.reglas{margin:6px 0 0;padding-inline-start:20px}
+ul.reglas li{margin:3px 0}
+.barcos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.barcos button{display:flex;align-items:center;gap:8px;min-height:46px;padding:6px 10px;border:1.5px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer;text-align:start;font-size:17px;line-height:1.15}
+.barcos button[aria-pressed=true]{border-color:var(--blue);box-shadow:inset 0 0 0 1.5px var(--blue)}
+.barcos i{flex:none;width:14px;height:14px;border-radius:50%;border:1.5px solid var(--ink)}
+.barcos small{display:block;color:var(--soft);font-size:14px}
+.seg.dir{flex-wrap:wrap;display:flex}
+.seg.dir label{flex:1 1 auto;justify-content:center;font-size:16px;padding:6px 10px}
+.ayuda{min-height:1.4em;margin:8px 0 0}
+.campo{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+.campo input,input.codigo{font-size:20px;padding:8px 10px;border:1.5px solid var(--grid2);border-radius:8px;background:var(--paper);min-height:46px}
+input.codigo{width:7.5em;text-transform:uppercase;letter-spacing:.15em;text-align:center}
+.sala{margin:0 0 10px}
+.sala b{font:700 28px/1 Kalam,cursive;letter-spacing:.1em;color:var(--red)}
+.juego{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.juego{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}}
+.estado{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 14px;margin-bottom:8px}
+.turno{font:700 24px/1.1 Kalam,cursive}
+.turno.maq{color:var(--red)}
+.reloj{font-size:20px;color:var(--soft);font-variant-numeric:tabular-nums}
+.reloj.poco{color:var(--red)}
+.energia{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.barra{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;width:min(100%,260px);height:20px}
+.barra i{border:1.5px solid var(--ink);border-radius:3px;background:transparent}
+.barra i.lleno{background:var(--blue);border-color:var(--blue)}
+.barra i.gasta{background:var(--hi);border-color:var(--red)}
+.barra i.mitad{margin-inline-end:4px}
+.ecu{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:28px;margin:8px 0}
+.ecu .t{font-family:Kalam,cursive;font-weight:700}
+.num{display:inline-flex;align-items:center;gap:4px}
+.num .sg{min-width:44px;min-height:44px;border:1.5px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer;font-size:22px}
+.frac{display:inline-flex;flex-direction:column;align-items:center;gap:2px}
+.frac input{width:64px;font-size:22px;text-align:center;padding:4px;border:1.5px solid var(--grid2);border-radius:6px;background:var(--paper)}
+.frac.con-den input:first-child{border-bottom:3px solid var(--ink)}
+.frac input.den{width:52px;font-size:18px;padding:2px}
+.costo{font-size:20px;min-height:1.5em}
+.costo b{color:var(--blue);font-weight:400;font-size:24px}
+.error{color:var(--red)}
+.acciones{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.formas{margin-bottom:4px}
+.msg{margin-top:12px;padding:10px 12px;border-left:4px solid var(--blue);background:var(--panel);border-radius:4px;min-height:48px}
+.msg p{margin:2px 0}
+.msg .m{border-color:var(--red)}
+.flotas{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:12px;font-size:17px}
+.flotas ul{list-style:none;margin:0;padding:0}
+.flotas li.h{text-decoration:line-through;color:var(--soft)}
+.mia{max-width:320px}
+.log{margin:6px 0 0;padding-inline-start:0;list-style:none;font-size:16px;max-height:220px;overflow:auto}
+.log li{padding:4px 0;border-bottom:1px dashed var(--line)}
+.log li.maquina{color:var(--soft)}
+.fin{position:fixed;inset:0;background:rgb(0 0 0 / .45);display:grid;place-items:center;padding:16px;z-index:5}
+.fin .hoja{max-width:520px;width:100%;max-height:92vh;overflow:auto}
+.fin table{border-collapse:collapse;width:100%;margin:8px 0 14px}
+.fin td,.fin th{border-bottom:1px dashed var(--line);padding:6px 4px;text-align:start;font-weight:400}
+.nota{color:var(--soft);font-size:16px}
+[hidden]{display:none!important}
+.trazo{stroke-dasharray:2000;stroke-dashoffset:2000;animation:trazo .7s ease-out forwards}
+.pop{transform-box:fill-box;transform-origin:center;animation:pop .45s ease-out}
+@keyframes trazo{to{stroke-dashoffset:0}}
+@keyframes pop{0%{transform:scale(0)}70%{transform:scale(1.3)}100%{transform:scale(1)}}
+@media(prefers-reduced-motion:reduce){.trazo,.pop{animation:none;stroke-dashoffset:0}}
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>Batalla de <span>Rectas</span></h1>
+  <p>Prototipo · 1 contra 1 contra la máquina · rangos 1 a 3</p>
+</div></header>
+<main>
+  <section id="prep" class="prep">
+    <div class="hoja">
+      <h2>Tu flota</h2>
+      <p class="nota" style="margin:0 0 8px">Cuatro barcos que suman 12 puntos, en línea horizontal, vertical o diagonal, sin tocarse. Elige un barco y su dirección, y toca el punto donde empieza. Para moverlo, tócalo y luego toca otro punto.</p>
+      <div class="mapa"><svg id="prepMapa" aria-label="Tu flota en el tablero"></svg></div>
+      <p class="ayuda" id="prepAyuda" aria-live="polite"></p>
+      <div class="barcos" id="prepBarcos"></div>
+      <div class="seg dir" id="prepDir" role="radiogroup" aria-label="Dirección del barco">
+        <label><input type="radio" name="dir" value="0">Horizontal</label>
+        <label><input type="radio" name="dir" value="1">Vertical</label>
+        <label><input type="radio" name="dir" value="2">Diagonal que sube</label>
+        <label><input type="radio" name="dir" value="3">Diagonal que baja</label>
+      </div>
+      <div class="acciones"><button class="btn" id="reubicar" type="button">Reubicar al azar</button><button class="btn" id="vaciar" type="button">Quitar todos</button></div>
+    </div>
+    <div class="hoja">
+      <h2>Nueva partida</h2>
+      <fieldset><legend>Contra quién</legend>
+        <div class="seg" id="opModo">
+          <label><input type="radio" name="modo" value="maquina">La máquina</label>
+          <label><input type="radio" name="modo" value="linea">Otra persona en línea</label>
+        </div>
+      </fieldset>
+      <p class="nota" id="sinLinea" hidden>El modo en línea funciona cuando el juego está en tu propio sitio, conectado a tu proyecto de Supabase. Dentro de claude.ai la página no puede conectarse a otros servidores.</p>
+      <div id="salaInfo" class="msg" hidden></div>
+      <fieldset id="fsRango"><legend>Rango</legend><div class="opc" id="opRango"></div></fieldset>
+      <div id="opMaquina">
+        <fieldset><legend>Nivel de la máquina</legend>
+          <div class="seg" id="opNivel">
+            <label><input type="radio" name="nivel" value="facil">Fácil</label>
+            <label><input type="radio" name="nivel" value="normal">Normal</label>
+            <label><input type="radio" name="nivel" value="dificil">Difícil</label>
+          </div>
+        </fieldset>
+      </div>
+      <label class="chk" id="chkReloj"><input type="checkbox" id="opReloj"> Turnos de 40 segundos</label>
+      <div id="opLinea" hidden>
+        <label class="campo">Tu apodo <input id="apodo" type="text" maxlength="16" autocomplete="nickname" placeholder="Por ejemplo, Capi"></label>
+        <div class="acciones"><button class="btn pri" id="crearSala" type="button">Crear una sala</button></div>
+        <p class="nota" style="margin:10px 0 4px">¿Te pasaron un código? Escríbelo para entrar a esa sala.</p>
+        <div class="fila"><input id="codigoSala" class="codigo" type="text" maxlength="4" autocomplete="off" autocapitalize="characters" aria-label="Código de la sala" placeholder="ABCD"><button class="btn" id="buscarSala" type="button">Buscar la sala</button><button class="btn pri" id="entrarSala" type="button" hidden>Entrar</button></div>
+      </div>
+      <div class="acciones" id="accMaquina"><button class="btn pri" id="empezar" type="button">Empezar a jugar</button></div>
+      <p class="nota" id="faltan"></p>
+      <p class="error" id="prepError" aria-live="polite"></p>
+      <h3>Cómo se juega</h3>
+      <ul class="reglas">
+        <li>Por turnos, escribes una recta y la disparas al radar de la máquina.</li>
+        <li>La recta pega en cada punto entero por el que pasa exactamente: tocado si hay barco, agua si no.</li>
+        <li>Cuesta tanta energía como puntos enteros toque. Empiezas con 16, ganas 8 por turno y guardas hasta 16.</li>
+        <li>El submarino solo se daña con rectas inclinadas: las horizontales y verticales dan eco. Esta regla empieza en el rango 2.</li>
+        <li>Gana quien hunda primero los 12 puntos de la flota rival.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="juego" class="juego" hidden>
+    <div class="hoja">
+      <div class="msg sala" id="salaBanner" hidden></div>
+      <div class="estado">
+        <div class="turno" id="turno" aria-live="polite">Tu turno</div>
+        <div class="reloj" id="reloj"></div>
+      </div>
+      <svg id="radar" aria-label="Radar: aguas del rival"></svg>
+      <p class="nota" id="coord" style="margin:6px 0 0">Toca un punto del radar para ver sus coordenadas.</p>
+    </div>
+    <div>
+      <div class="hoja">
+        <div class="energia"><span>Energía <b id="enNum">16</b>/16</span><div class="barra" id="barra"></div></div>
+        <div class="formas seg" id="formas" role="radiogroup" aria-label="Forma de la recta" style="margin-top:10px"></div>
+        <div id="ecu1" class="ecu"></div>
+        <div id="ecu2" class="ecu" hidden></div>
+        <div class="costo" id="costo" aria-live="polite"></div>
+        <div class="acciones">
+          <button class="btn pri" id="disparar" type="button">Disparar</button>
+          <button class="btn" id="pasar" type="button">Pasar turno</button>
+          <button class="btn" id="rafaga" type="button" hidden></button>
+        </div>
+        <div class="msg" id="msg" aria-live="polite"></div>
+      </div>
+      <div class="hoja" style="margin-top:16px">
+        <div class="flotas">
+          <div><b>Flota rival</b><ul id="listaRival"></ul></div>
+          <div><b>Tu flota</b><ul id="listaMia"></ul></div>
+        </div>
+        <h3 id="titMia">Tu tablero (donde dispara la máquina)</h3>
+        <div class="mia"><svg id="miflota" aria-label="Tu flota y los disparos de la máquina"></svg></div>
+        <h3>Bitácora</h3>
+        <ol class="log" id="log"></ol>
+        <div class="acciones"><button class="btn" id="abandonar" type="button">Volver al inicio</button></div>
+      </div>
+    </div>
+  </section>
+
+  <div class="fin" id="fin" hidden>
+    <div class="hoja" role="dialog" aria-modal="true" aria-labelledby="finTit">
+      <h2 id="finTit"></h2>
+      <svg id="finMapa" aria-label="La flota rival"></svg>
+      <table><thead><tr><th></th><th>Tú</th><th id="thRival">Máquina</th></tr></thead><tbody id="finTabla"></tbody></table>
+      <div class="acciones"><button class="btn pri" id="otra" type="button">Otra partida</button></div>
+    </div>
+  </div>
+</main>
+<script type="module" src="main.js"></script>
+</body>
+</html>

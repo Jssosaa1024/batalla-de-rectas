@@ -1,0 +1,703 @@
+// Batalla de Rectas: la pantalla. Las reglas viven en logic.js y la máquina en ai.js.
+import * as G from './logic.js';
+import { decidir, candidatas } from './ai.js';
+import { SUPABASE } from './config.js';
+
+const $ = id => document.getElementById(id);
+const COLORES = { portaaviones: '#6f86a3', fragata: '#3f9b62', submarino: '#8a5fd3', lancha: '#e0892b' };
+const DURACION = 40;
+const EN_LINEA = !!(SUPABASE && SUPABASE.url && SUPABASE.clave);
+
+let S = null;
+let opciones = { rango: 1, nivel: 'normal', reloj: true, modo: 'maquina', apodo: '' };
+let prepFlota = null;
+let prepSel = 'portaaviones', prepDir = 0, prepAyuda = '';
+let ui = nuevaUI(1);
+let msgs = { jugador: '', maquina: '' };
+let nuevos = { radar: null, mia: null };
+let sel = null;
+let finTurno = 0, relojId = null, maqId = null;
+let sala = null;      // { codigo, token } de la partida en línea
+let salaInfo = null;  // sala encontrada con un código, antes de entrar
+let ultimoEvento = 0, versionVista = -1, pollId = null, finMostrado = false, ocupado = false;
+
+function nuevaUI(rango) {
+  return { forma: rango === 1 ? 'y' : 'mx', rafaga: false,
+           c: { an: '0', a2n: '2', mn: '1', md: '1', bn: '0', bd: '1', b2n: '2', b2d: '1' } };
+}
+
+try { Object.assign(opciones, JSON.parse(localStorage.getItem('batalla-rectas-opciones') || '{}')); } catch {}
+const guardarOpciones = () => { try { localStorage.setItem('batalla-rectas-opciones', JSON.stringify(opciones)); } catch {} };
+const guardarSala = () => { try { sala ? localStorage.setItem('batalla-rectas-sala', JSON.stringify(sala)) : localStorage.removeItem('batalla-rectas-sala'); } catch {} };
+if (EN_LINEA) { try { sala = JSON.parse(localStorage.getItem('batalla-rectas-sala') || 'null'); } catch {} }
+const enLineaAhora = () => S?.modo === 'linea';
+const nombreRival = () => enLineaAhora() ? (S.rivalNombre || 'Tu rival') : 'La máquina';
+
+// ---------- servidor (Supabase) ----------
+async function rpc(fn, args) {
+  const h = { 'Content-Type': 'application/json', apikey: SUPABASE.clave };
+  if (!SUPABASE.clave.startsWith('sb_')) h.Authorization = `Bearer ${SUPABASE.clave}`;
+  let r;
+  try { r = await fetch(`${SUPABASE.url.replace(/\/+$/, '')}/rest/v1/rpc/${fn}`, { method: 'POST', headers: h, body: JSON.stringify(args) }); }
+  catch { throw new Error('No pude conectarme con el servidor. Revisa tu conexión a internet.'); }
+  const t = await r.text();
+  let j = null; try { j = t ? JSON.parse(t) : null; } catch {}
+  if (!r.ok) throw new Error(j?.message || `El servidor respondió con un error (${r.status}).`);
+  return j;
+}
+const limpiaFlota = f => f.map(b => ({ id: b.id, celdas: b.celdas }));
+
+// ---------- dibujo del tablero ----------
+const S_CELDA = 40, MARGEN = 30;
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function segmento(l, N) {
+  const lo = -N - 0.5, hi = N + 0.5;
+  if (l.v) return [[l.a, lo], [l.a, hi]];
+  const m = G.valor(l.m), b = G.valor(l.b);
+  if (m === 0) return [[lo, b], [hi, b]];
+  const x1 = (lo - b) / m, x2 = (hi - b) / m;
+  const a = Math.max(lo, Math.min(x1, x2)), c = Math.min(hi, Math.max(x1, x2));
+  if (a > c) return null;
+  return [[a, m * a + b], [c, m * c + b]];
+}
+
+function barcoSVG(b, X, Y, opts = {}) {
+  const [x0, y0] = b.celdas[0], [x1, y1] = b.celdas[b.celdas.length - 1];
+  const px = X(x0), py = Y(y0), qx = X(x1), qy = Y(y1);
+  const len = Math.hypot(qx - px, qy - py), ang = Math.atan2(qy - py, qx - px) * 180 / Math.PI;
+  const r = 15, h = 12, col = COLORES[b.id];
+  const casco = `M ${-r} ${-h} L ${len + 2} ${-h} Q ${len + r + 9} 0 ${len + 2} ${h} L ${-r} ${h} Q ${-r - 6} 0 ${-r} ${-h} Z`;
+  let det = '';
+  if (b.id === 'portaaviones') det = `<path d="M ${-4} 0 L ${len + 4} 0" stroke-dasharray="7 6" />`;
+  if (b.id === 'fragata') det = `<rect x="${len / 2 - 11}" y="-7" width="22" height="14" rx="3" />`;
+  if (b.id === 'submarino') det = `<circle cx="${len / 2}" cy="0" r="6" /><path d="M ${len / 2} -6 L ${len / 2} -${h + 6}" />`;
+  if (b.id === 'lancha') det = `<path d="M ${len * .6} -6 L ${len + 4} 0 L ${len * .6} 6" />`;
+  const relleno = opts.hundido ? `url(#${opts.pid}h)` : col;
+  return `<g transform="translate(${px} ${py}) rotate(${ang})" filter="url(#${opts.pid}l)" style="color:${col}">
+    <path d="${casco}" fill="${relleno}" fill-opacity="${opts.hundido ? 1 : .32}" stroke="var(--ink)" stroke-width="2.2" stroke-linejoin="round"/>
+    <g fill="none" stroke="var(--ink)" stroke-width="1.8">${det}</g></g>`;
+}
+
+function dibujar(svg, o) {
+  const { N } = o, pid = svg.id;
+  const X = x => MARGEN + (x + N) * S_CELDA, Y = y => MARGEN + (N - y) * S_CELDA;
+  const W = 2 * N * S_CELDA + 2 * MARGEN;
+  svg.setAttribute('viewBox', `0 0 ${W} ${W}`);
+  let h = `<defs>
+    <filter id="${pid}l" x="-10%" y="-30%" width="120%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="2.4"/></filter>
+    <pattern id="${pid}h" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="currentColor" fill-opacity=".18"/><line x1="0" y1="0" x2="0" y2="7" stroke="currentColor" stroke-width="2.6"/></pattern>
+    <clipPath id="${pid}c"><rect x="${X(-N) - S_CELDA / 2}" y="${Y(N) - S_CELDA / 2}" width="${2 * N * S_CELDA + S_CELDA}" height="${2 * N * S_CELDA + S_CELDA}"/></clipPath>
+  </defs>
+  <rect x="0" y="0" width="${W}" height="${W}" fill="var(--paper)"/>`;
+  const a0 = X(-N) - S_CELDA / 2, a1 = X(N) + S_CELDA / 2;
+  for (let i = -N; i <= N; i++) {
+    const ej = i === 0;
+    const st = ej ? 'stroke="var(--ink)" stroke-width="2.2"' : 'stroke="var(--grid2)" stroke-width="1"';
+    h += `<line x1="${X(i)}" y1="${a0}" x2="${X(i)}" y2="${a1}" ${st}/><line x1="${a0}" y1="${Y(i)}" x2="${a1}" y2="${Y(i)}" ${st}/>`;
+  }
+  const paso = N > 4 ? 2 : 1, fs = N > 4 ? 19 : 17;
+  for (let i = -N; i <= N; i++) {
+    if (i === 0 || i % paso) continue;
+    const t = i < 0 ? '−' + Math.abs(i) : i;
+    h += `<text x="${X(i)}" y="${Y(0) + fs + 3}" font-size="${fs}" text-anchor="middle" fill="var(--soft)" stroke="var(--paper)" stroke-width="4" paint-order="stroke">${t}</text>`;
+    h += `<text x="${X(0) - 7}" y="${Y(i) + fs / 3}" font-size="${fs}" text-anchor="end" fill="var(--soft)" stroke="var(--paper)" stroke-width="4" paint-order="stroke">${t}</text>`;
+  }
+  h += `<text x="${X(0) - 7}" y="${Y(0) + fs + 3}" font-size="${fs}" text-anchor="end" fill="var(--soft)">0</text>`;
+  h += `<text x="${a1 - 4}" y="${Y(0) - 8}" font-size="20" text-anchor="end" fill="var(--ink)" font-style="italic">x</text>`;
+  h += `<text x="${X(0) + 8}" y="${a0 + 16}" font-size="20" fill="var(--ink)" font-style="italic">y</text>`;
+
+  // barcos
+  for (const b of o.barcos || []) h += barcoSVG(b, X, Y, { pid, hundido: o.rayados && b.hundido });
+
+  // últimos disparos
+  const lineaSVG = (l, color, extra = '') => {
+    const s = segmento(l, N);
+    if (!s) return '';
+    return `<line x1="${X(s[0][0])}" y1="${Y(s[0][1])}" x2="${X(s[1][0])}" y2="${Y(s[1][1])}" stroke="${color}" ${extra} stroke-linecap="round" clip-path="url(#${pid}c)"/>`;
+  };
+  for (const l of o.ultimo || []) h += lineaSVG(l, 'var(--soft)', `stroke-width="2.5" opacity=".55" ${o.animar ? 'class="trazo"' : ''}`);
+
+  // marcas
+  const nuevas = new Set((o.animar?.puntos || []).map(p => G.k(p.x, p.y)));
+  for (const [kk, m] of Object.entries(o.marcas || {})) {
+    const [x, y] = kk.split(',').map(Number);
+    const cx = X(x), cy = Y(y), cls = nuevas.has(kk) ? ' class="pop"' : '';
+    if (m === 'agua') h += `<circle${cls} cx="${cx}" cy="${cy}" r="7" fill="none" stroke="var(--blue)" stroke-width="2.6"/>`;
+    else if (m === 'eco') h += `<g${cls} fill="none" stroke="var(--violet)" stroke-width="2.4"><circle cx="${cx}" cy="${cy}" r="6"/><circle cx="${cx}" cy="${cy}" r="12" stroke-dasharray="4 4"/><circle cx="${cx}" cy="${cy}" r="17" stroke-dasharray="3 6" opacity=".6"/></g>`;
+    else h += `<g${cls} stroke="var(--red)" stroke-width="${m === 'hundido' ? 5 : 4.5}" stroke-linecap="round"><line x1="${cx - 9}" y1="${cy - 9}" x2="${cx + 9}" y2="${cy + 9}"/><line x1="${cx + 9}" y1="${cy - 9}" x2="${cx - 9}" y2="${cy + 9}"/></g>`;
+  }
+
+  // vista previa del disparo
+  if (o.preview) {
+    if (o.preview.verRecta) for (const l of o.preview.lineas) h += lineaSVG(l, 'var(--blue)', 'stroke-width="3" stroke-dasharray="10 7"');
+    for (const [x, y] of o.preview.puntos) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="13" fill="var(--hi)" fill-opacity=".55" stroke="var(--blue)" stroke-width="2.4"/>`;
+  }
+  for (const [x, y] of o.resaltar || []) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="17" fill="none" stroke="var(--blue)" stroke-width="2.4" stroke-dasharray="5 4"/>`;
+  if (o.sel) h += `<circle cx="${X(o.sel[0])}" cy="${Y(o.sel[1])}" r="16" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="2 4"/>`;
+  svg.innerHTML = h;
+  svg._geo = { N, W };
+}
+
+// ---------- lectura de la recta escrita ----------
+const RANGO = () => G.RANGOS[S ? S.rango : opciones.rango];
+
+function leerNum(id, nombre, conFrac) {
+  const n = (ui.c[id + 'n'] ?? '').trim().replace(/[−–]/g, '-');
+  if (!/^-?\d+$/.test(n)) return { error: `Escribe un número entero en ${nombre}.` };
+  let d = 1;
+  if (conFrac) {
+    const t = (ui.c[id + 'd'] ?? '').trim();
+    if (t !== '') {
+      if (!/^\d+$/.test(t) || +t < 1 || +t > G.LIMITES.den) return { error: `El denominador de ${nombre} va de 1 a ${G.LIMITES.den}.` };
+      d = +t;
+    }
+  }
+  return { f: G.fr(+n, d) };
+}
+
+function leer() {
+  const R = RANGO(), fracs = R.fracciones;
+  const out = [];
+  const forma = ui.forma;
+  const ids = forma === 'x' ? ['a', 'a2'] : ['b', 'b2'];
+  const n = ui.rafaga ? 2 : 1;
+  let m = null;
+  if (forma === 'mx') { const r = leerNum('m', 'm', fracs); if (r.error) return r; m = r.f; }
+  for (let i = 0; i < n; i++) {
+    const r = leerNum(ids[i], forma === 'x' ? 'a' : 'b', forma !== 'x' && fracs);
+    if (r.error) return r;
+    if (forma === 'x') { if (r.f.d !== 1) return { error: 'En x = a, a es entero.' }; out.push(G.vertical(r.f.n)); }
+    else if (forma === 'y') out.push(G.horizontal(r.f));
+    else out.push(G.conPendiente(m, r.f));
+  }
+  const err = n === 2 ? G.validarRafaga(out[0], out[1], S.rango) : G.validar(out[0], S.rango);
+  if (err) return { error: err, lineas: out };
+  return { lineas: out };
+}
+
+// ---------- pantalla de preparación ----------
+function renderPrep() {
+  $('prep').hidden = false; $('juego').hidden = true; $('fin').hidden = true;
+  if (salaInfo) opciones.rango = salaInfo.rango;
+  const N = G.RANGOS[opciones.rango].N;
+  if (!prepFlota || prepFlota.some(b => b.celdas.some(([x, y]) => Math.abs(x) > N || Math.abs(y) > N))) prepFlota = G.colocarFlota(N);
+  const elegido = prepFlota.find(b => b.id === prepSel);
+  dibujar($('prepMapa'), { N, barcos: prepFlota, resaltar: elegido ? elegido.celdas : [] });
+  $('prepBarcos').innerHTML = G.FLOTA.map(f => {
+    const puesto = prepFlota.some(b => b.id === f.id);
+    return `<button type="button" data-barco="${f.id}" aria-pressed="${prepSel === f.id}"><i style="background:${COLORES[f.id]}"></i><span>${f.nombre} (${f.largo})<small>${puesto ? 'en el tablero' : 'sin colocar'}</small></span></button>`;
+  }).join('');
+  for (const i of document.querySelectorAll('input[name=dir]')) i.checked = +i.value === prepDir;
+  const sp = G.especDe(prepSel);
+  $('prepAyuda').textContent = prepAyuda || (elegido
+    ? `Elegiste ${G.articulo(prepSel)} ${sp.nombre.toLowerCase()}. Toca otro punto para moverl${prepSel === 'fragata' || prepSel === 'lancha' ? 'a' : 'o'} o cambia su dirección.`
+    : `Toca el punto donde empieza ${G.articulo(prepSel)} ${sp.nombre.toLowerCase()}.`);
+  $('opRango').innerHTML = [1, 2, 3].map(r => {
+    const R = G.RANGOS[r];
+    return `<label><input type="radio" name="rango" value="${r}" ${opciones.rango === r ? 'checked' : ''} ${salaInfo ? 'disabled' : ''}><span>${r}. ${R.nombre}<small>${esc(R.resumen)}</small></span></label>`;
+  }).join('');
+  for (const i of document.querySelectorAll('input[name=nivel]')) i.checked = i.value === opciones.nivel;
+  for (const i of document.querySelectorAll('input[name=modo]')) i.checked = i.value === opciones.modo;
+  $('opReloj').checked = !!opciones.reloj;
+  const linea = opciones.modo === 'linea';
+  const lista = G.flotaCompleta(prepFlota, N);
+  $('opMaquina').hidden = linea;
+  $('accMaquina').hidden = linea;
+  $('sinLinea').hidden = !(linea && !EN_LINEA);
+  $('opLinea').hidden = !(linea && EN_LINEA);
+  $('chkReloj').hidden = !!salaInfo;
+  $('apodo').value = opciones.apodo || '';
+  $('empezar').disabled = !lista;
+  $('crearSala').disabled = !lista || !!salaInfo;
+  $('entrarSala').hidden = !salaInfo;
+  $('entrarSala').disabled = !lista;
+  $('salaInfo').hidden = !(linea && salaInfo);
+  if (salaInfo) $('salaInfo').textContent = `Sala ${salaInfo.codigo}, creada por ${salaInfo.anfitrion}. Rango ${salaInfo.rango} (${G.RANGOS[salaInfo.rango].nombre}), ${salaInfo.reloj ? 'con' : 'sin'} reloj de 40 segundos. Coloca tu flota y pulsa Entrar.`;
+  const faltan = G.FLOTA.filter(f => !prepFlota.some(b => b.id === f.id)).map(f => f.nombre.toLowerCase());
+  $('faltan').textContent = lista ? '' : `Antes de empezar, coloca: ${faltan.join(', ')}.`;
+}
+
+function puntoDe(svg, e) {
+  const g = svg._geo;
+  if (!g) return null;
+  const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+  const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+  const x = Math.round((q.x - MARGEN) / S_CELDA - g.N), y = Math.round(g.N - (q.y - MARGEN) / S_CELDA);
+  return Math.abs(x) > g.N || Math.abs(y) > g.N ? null : [x, y];
+}
+
+function ponerBarco(id, celdas) {
+  const N = G.RANGOS[opciones.rango].N;
+  const err = G.validarColocacion(prepFlota, id, celdas, N);
+  if (err) { prepAyuda = err; return false; }
+  prepFlota = prepFlota.filter(b => b.id !== id).concat({ id, celdas, golpes: celdas.map(() => false), hundido: false });
+  prepFlota.sort((a, b) => G.FLOTA.findIndex(f => f.id === a.id) - G.FLOTA.findIndex(f => f.id === b.id));
+  prepAyuda = '';
+  return true;
+}
+
+$('prepMapa').addEventListener('click', e => {
+  const p = puntoDe($('prepMapa'), e);
+  if (!p) return;
+  const tocado = prepFlota.find(b => b.celdas.some(([x, y]) => x === p[0] && y === p[1]));
+  if (tocado && tocado.id !== prepSel) { prepSel = tocado.id; prepAyuda = ''; return renderPrep(); }
+  if (ponerBarco(prepSel, G.celdasBarco(p[0], p[1], G.especDe(prepSel).largo, prepDir))) {
+    const sig = G.FLOTA.find(f => !prepFlota.some(b => b.id === f.id));
+    if (sig) prepSel = sig.id;
+  }
+  renderPrep();
+});
+$('prepBarcos').addEventListener('click', e => {
+  const b = e.target.closest('[data-barco]');
+  if (!b) return;
+  prepSel = b.dataset.barco; prepAyuda = '';
+  const puesto = prepFlota.find(x => x.id === prepSel);
+  if (puesto) {
+    const [[x0, y0], [x1, y1]] = puesto.celdas;
+    prepDir = G.dirs.findIndex(([dx, dy]) => dx === x1 - x0 && dy === y1 - y0);
+  }
+  renderPrep();
+});
+$('prepDir').addEventListener('change', e => {
+  prepDir = +e.target.value;
+  const puesto = prepFlota.find(b => b.id === prepSel);
+  if (puesto) {
+    const [x0, y0] = puesto.celdas[0];
+    if (!ponerBarco(prepSel, G.celdasBarco(x0, y0, puesto.celdas.length, prepDir))) prepAyuda += ' No lo pude girar ahí: toca otro punto para ponerlo en esta dirección.';
+  }
+  renderPrep();
+});
+$('vaciar').addEventListener('click', () => { prepFlota = []; prepSel = 'portaaviones'; prepAyuda = ''; renderPrep(); });
+
+$('opRango').addEventListener('change', e => {
+  if (salaInfo) return;
+  opciones.rango = +e.target.value; guardarOpciones();
+  renderPrep();
+  setTimeout(() => candidatas(opciones.rango), 50);
+});
+$('opNivel').addEventListener('change', e => { opciones.nivel = e.target.value; guardarOpciones(); });
+$('opReloj').addEventListener('change', e => { opciones.reloj = e.target.checked; guardarOpciones(); });
+$('reubicar').addEventListener('click', () => { prepFlota = G.colocarFlota(G.RANGOS[opciones.rango].N); prepAyuda = ''; renderPrep(); });
+$('empezar').addEventListener('click', () => {
+  if (!G.flotaCompleta(prepFlota, G.RANGOS[opciones.rango].N)) return;
+  S = G.crearPartida(opciones);
+  S.modo = 'maquina';
+  S.lados.jugador.flota = prepFlota.map(b => ({ ...b, golpes: b.celdas.map(() => false), hundido: false }));
+  G.comenzar(S);
+  ui = nuevaUI(S.rango);
+  msgs = { jugador: 'Escribe tu primera recta. Empiezas con 16 de energía.', maquina: '' };
+  nuevos = { radar: null, mia: null }; sel = null;
+  candidatas(S.rango);
+  renderJuego(true);
+  iniciarReloj();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+});
+
+// ---------- partida en línea ----------
+$('opModo').addEventListener('change', e => { opciones.modo = e.target.value; guardarOpciones(); $('prepError').textContent = ''; renderPrep(); });
+$('apodo').addEventListener('input', e => { opciones.apodo = e.target.value; guardarOpciones(); });
+$('codigoSala').addEventListener('input', () => { if (salaInfo) { salaInfo = null; renderPrep(); } });
+$('codigoSala').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('buscarSala').click(); } });
+const errorPrep = e => { $('prepError').textContent = e.message || String(e); };
+function apodoValido() {
+  const a = (opciones.apodo || '').trim();
+  if (!a) { $('prepError').textContent = 'Escribe tu apodo antes de jugar en línea.'; $('apodo').focus(); return null; }
+  return a;
+}
+$('crearSala').addEventListener('click', async () => {
+  const apodo = apodoValido();
+  if (!apodo || ocupado) return;
+  $('prepError').textContent = ''; ocupado = true; $('crearSala').disabled = true;
+  try {
+    const r = await rpc('br_crear_sala', { p_apodo: apodo, p_rango: opciones.rango, p_reloj: !!opciones.reloj, p_flota: limpiaFlota(prepFlota) });
+    sala = { codigo: r.codigo, token: r.token }; guardarSala();
+    await entrarEnLinea();
+  } catch (e) { errorPrep(e); } finally { ocupado = false; if (!S) renderPrep(); }
+});
+$('buscarSala').addEventListener('click', async () => {
+  const c = $('codigoSala').value.trim().toUpperCase();
+  $('prepError').textContent = '';
+  if (!/^[A-Z]{4}$/.test(c)) { $('prepError').textContent = 'El código tiene 4 letras.'; return; }
+  try {
+    const i = await rpc('br_info_sala', { p_codigo: c });
+    if (i.estado !== 'esperando') throw new Error('Esa sala ya tiene dos jugadores.');
+    salaInfo = i;
+  } catch (e) { salaInfo = null; errorPrep(e); }
+  renderPrep();
+});
+$('entrarSala').addEventListener('click', async () => {
+  const apodo = apodoValido();
+  if (!apodo || !salaInfo || ocupado) return;
+  $('prepError').textContent = ''; ocupado = true; $('entrarSala').disabled = true;
+  try {
+    const r = await rpc('br_unirse', { p_codigo: salaInfo.codigo, p_apodo: apodo, p_flota: limpiaFlota(prepFlota) });
+    sala = { codigo: r.codigo, token: r.token }; guardarSala(); salaInfo = null;
+    await entrarEnLinea();
+  } catch (e) { errorPrep(e); } finally { ocupado = false; if (!S) renderPrep(); }
+});
+
+function textoEvento(ev, miLado, rival) {
+  const yo = ev.lado === miLado;
+  if (ev.tipo === 'pasar') return yo ? 'Pasaste el turno.' : `${rival} pasó el turno.`;
+  if (ev.tipo === 'tiempo') return yo ? 'Se acabó tu tiempo y pasó el turno.' : `Se acabó el tiempo de ${rival} y pasó el turno.`;
+  return G.resumenDisparo({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
+}
+
+function desdeServidor(E) {
+  const rival = E.rival?.apodo || 'Tu rival';
+  const lado = l => ({ flota: l?.flota || [], marcas: l?.marcas || {}, energia: l?.energia ?? 0, cartas: l?.cartas ?? 0,
+                       disparos: l?.disparos ?? 0, gasto: l?.gasto ?? 0, tocados: l?.tocados ?? 0 });
+  const riv = lado(E.rival); riv.flota = E.rival?.barcos || [];
+  return {
+    modo: 'linea', v: 1, rango: E.rango, nivel: 'normal', reloj: E.reloj, N: G.RANGOS[E.rango].N, codigo: E.codigo,
+    fase: E.estado, turno: E.mi_turno ? 'jugador' : 'maquina', ronda: E.ronda,
+    ganador: E.ganador === 'yo' ? 'jugador' : E.ganador === 'rival' ? 'maquina' : null,
+    lados: { jugador: lado(E.yo), maquina: riv },
+    ultimo: { jugador: E.yo?.ultimo || null, maquina: E.rival?.ultimo || null },
+    rivalNombre: E.rival?.apodo || null,
+    log: E.eventos.map(ev => ({ lado: ev.lado === E.lado ? 'jugador' : 'maquina', texto: textoEvento(ev, E.lado, rival) })),
+  };
+}
+
+async function entrarEnLinea() {
+  S = null; ultimoEvento = 0; versionVista = -1; finMostrado = false;
+  msgs = { jugador: '', maquina: '' }; nuevos = { radar: null, mia: null }; sel = null;
+  await refrescar(true);
+  clearInterval(pollId);
+  pollId = setInterval(() => { refrescar(false).catch(() => {}); }, 1500);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+let refrescando = false, pedidos = 0, aplicado = 0;
+async function refrescar(forzar) {
+  if (!sala || (refrescando && !forzar)) return;
+  refrescando = true;
+  const mio = ++pedidos;
+  let E;
+  try { E = await rpc('br_estado', { p_codigo: sala.codigo, p_token: sala.token }); }
+  catch (e) {
+    refrescando = false;
+    if (/No encontré/.test(e.message)) { salirDeSala(); $('prepError').textContent = 'Esa sala ya no existe.'; return; }
+    if (S) { $('costo').textContent = e.message; return; }
+    throw e;
+  }
+  refrescando = false;
+  if (mio < aplicado || !sala) return; // llegó tarde una respuesta vieja
+  aplicado = mio;
+  const ultimoId = E.eventos.at(-1)?.id || 0;
+  if (!forzar && S && E.version === versionVista && ultimoId === ultimoEvento) { relojLinea(E); return; }
+  const antes = S;
+  if (!antes) ui = nuevaUI(E.rango);
+  S = desdeServidor(E);
+  if (antes) {
+    for (const ev of E.eventos) {
+      if (ev.id <= ultimoEvento || ev.lado === E.lado) continue;
+      msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival');
+      if (ev.tipo === 'disparo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
+    }
+    if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
+  } else if (S.fase === 'esperando') msgs.jugador = 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
+  else if (S.fase === 'jugando' && E.eventos.length === 0) msgs.jugador = S.turno === 'jugador' ? 'Empiezas tú: escribe tu primera recta.' : `Entraste a la sala de ${S.rivalNombre}. Empieza ${S.rivalNombre}.`;
+  ultimoEvento = ultimoId; versionVista = E.version;
+  renderJuego(!antes || forzar);
+  relojLinea(E);
+  if (S.fase === 'fin' && !finMostrado) { finMostrado = true; fin(); }
+}
+
+function salirDeSala() {
+  clearInterval(pollId); pollId = null; pararReloj();
+  sala = null; guardarSala(); S = null;
+  renderPrep();
+}
+
+// ---------- pantalla de juego ----------
+const miTurno = () => S && S.fase === 'jugando' && S.turno === 'jugador';
+
+function numW(id, frac, nombre) {
+  const v = esc(ui.c[id + 'n'] ?? ''), d = esc(ui.c[id + 'd'] ?? '1');
+  return `<span class="num"><button type="button" class="sg" data-sg="${id}" aria-label="Cambiar el signo de ${nombre}">±</button>
+    <span class="frac ${frac ? 'con-den' : ''}"><input id="f-${id}n" data-c="${id}n" type="text" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="${nombre}${frac ? ', numerador' : ''}" value="${v}">${frac ? `<input class="den" id="f-${id}d" data-c="${id}d" type="text" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="${nombre}, denominador" value="${d}">` : ''}</span></span>`;
+}
+
+function renderEcu() {
+  const R = RANGO(), fr = R.fracciones, f = ui.forma;
+  $('formas').innerHTML = R.formas.map(x => {
+    const t = { x: 'x = a', y: 'y = b', mx: 'y = mx + b' }[x];
+    return `<label><input type="radio" name="forma" value="${x}" ${f === x ? 'checked' : ''}>${t}</label>`;
+  }).join('');
+  if (f === 'x') $('ecu1').innerHTML = `<span class="t">x =</span>${numW('a', false, 'a')}`;
+  else if (f === 'y') $('ecu1').innerHTML = `<span class="t">y =</span>${numW('b', fr, 'b')}`;
+  else $('ecu1').innerHTML = `<span class="t">y =</span>${numW('m', fr, 'm')}<span class="t">x +</span>${numW('b', fr, 'b')}`;
+  $('ecu2').hidden = !ui.rafaga;
+  if (ui.rafaga) {
+    if (f === 'x') $('ecu2').innerHTML = `<span class="t">y otra: x =</span>${numW('a2', false, 'la segunda a')}`;
+    else if (f === 'y') $('ecu2').innerHTML = `<span class="t">y otra: y =</span>${numW('b2', fr, 'el segundo b')}`;
+    else $('ecu2').innerHTML = `<span class="t">y otra: y = <span id="mEco"></span>x +</span>${numW('b2', fr, 'el segundo b')}`;
+  }
+}
+
+function previa() {
+  if (!miTurno()) return { r: null };
+  const r = leer();
+  if (!r.lineas) return { r };
+  const pts = new Map();
+  for (const l of r.lineas) for (const p of G.puntosDe(l, S.N)) pts.set(G.k(...p), p);
+  const c = r.lineas.length ? G.costoDisparo(r.lineas, S.N) : 0;
+  return { r, puntos: [...pts.values()], c };
+}
+
+function actualizar() {
+  if (!S) return;
+  const L = S.lados.jugador, R = RANGO();
+  const p = previa();
+  const r = p.r;
+  let txt = '', puede = false;
+  if (!miTurno()) txt = S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? 'Cuando entre tu rival, podrás disparar.' : '';
+  else if (r.error && !r.lineas?.length) txt = `<span class="error">${esc(r.error)}</span>`;
+  else if (r.error) txt = `<span class="error">${esc(r.error)}</span>`;
+  else {
+    const costos = r.lineas.map(l => G.costo(l, S.N));
+    txt = r.lineas.length === 2
+      ? `Tocan <b>${costos[0]}</b> y <b>${costos[1]}</b> puntos. Con la ráfaga pagas solo la más cara: <b>${p.c}</b> de energía.`
+      : `Toca <b>${p.c}</b> ${p.c === 1 ? 'punto entero' : 'puntos enteros'}, así que cuesta <b>${p.c}</b> de energía.`;
+    if (p.c > L.energia) txt += ` <span class="error">Tienes ${L.energia}: no te alcanza.</span>`;
+    else puede = true;
+  }
+  $('costo').innerHTML = txt;
+  $('disparar').disabled = !puede;
+  $('pasar').disabled = !miTurno();
+  const me = $('mEco'); if (me) me.textContent = r?.lineas?.[0] && !r.lineas[0].v ? G.fmtFr(r.lineas[0].m) : 'm';
+  // energía
+  const gasta = puede ? p.c : 0;
+  $('enNum').textContent = L.energia;
+  $('barra').innerHTML = Array.from({ length: G.ENERGIA.max }, (_, i) => {
+    let c = i < L.energia ? (i >= L.energia - gasta ? 'gasta' : 'lleno') : '';
+    if (i === 7) c += ' mitad';
+    return `<i class="${c}"></i>`;
+  }).join('');
+  // radar
+  const M = S.lados.maquina;
+  dibujar($('radar'), {
+    N: S.N, marcas: M.marcas, rayados: true,
+    barcos: M.flota.filter(b => b.hundido || S.fase === 'fin'),
+    ultimo: S.ultimo.jugador || [], animar: nuevos.radar,
+    preview: (r?.lineas?.length && !r.error) ? { lineas: r.lineas, puntos: p.puntos, verRecta: R.verRecta } : null,
+    sel,
+  });
+  nuevos.radar = null;
+}
+
+function renderJuego(completo) {
+  $('prep').hidden = true; $('juego').hidden = false;
+  const L = S.lados.jugador, M = S.lados.maquina, R = RANGO();
+  if (completo) renderEcu();
+  const rival = nombreRival();
+  $('turno').textContent = S.fase === 'esperando' ? 'Esperando a tu rival' : S.fase !== 'jugando' ? 'Partida terminada' : miTurno() ? `Tu turno · ronda ${S.ronda}` : `Turno de ${rival}…`;
+  const bn = $('salaBanner');
+  bn.hidden = !enLineaAhora();
+  if (enLineaAhora()) bn.innerHTML = `Sala <b>${esc(S.codigo)}</b> ${S.fase === 'esperando'
+    ? '· Pásale este código a tu rival para que entre. <button class="btn" type="button" id="copiar">Copiar código</button>'
+    : `· contra ${esc(rival)}`}`;
+  $('titMia').textContent = `Tu tablero (donde dispara ${enLineaAhora() ? rival : 'la máquina'})`;
+  $('turno').classList.toggle('maq', S.turno === 'maquina' && S.fase === 'jugando');
+  const rf = $('rafaga');
+  rf.hidden = !(R.cartas && (L.cartas > 0 || ui.rafaga));
+  rf.textContent = ui.rafaga ? 'Quitar la ráfaga' : `Usar ráfaga paralela (${L.cartas})`;
+  rf.disabled = !miTurno();
+  $('msg').innerHTML = [msgs.jugador && `<p>${esc(msgs.jugador)}</p>`, msgs.maquina && `<p style="color:var(--soft)">${esc(msgs.maquina)}</p>`].filter(Boolean).join('');
+  const item = (b, mostrarGolpes) => {
+    const sp = G.especDe(b.id), g = b.golpes.filter(Boolean).length;
+    return `<li class="${b.hundido ? 'h' : ''}">${sp.nombre} (${sp.largo})${mostrarGolpes && !b.hundido && g ? ` · ${g} tocado${g > 1 ? 's' : ''}` : ''}</li>`;
+  };
+  $('listaRival').innerHTML = G.FLOTA.map(f => item({ id: f.id, golpes: [], hundido: M.flota.some(b => b.id === f.id && b.hundido) }, false)).join('');
+  $('listaMia').innerHTML = L.flota.map(b => item(b, true)).join('');
+  dibujar($('miflota'), { N: S.N, marcas: L.marcas, barcos: L.flota, ultimo: S.ultimo.maquina || [], animar: nuevos.mia });
+  nuevos.mia = null;
+  $('log').innerHTML = S.log.slice().reverse().slice(0, 40).map(e => `<li class="${e.lado}">${esc(e.texto)}</li>`).join('');
+  actualizar();
+}
+
+function explicar(res) {
+  let t = G.resumenDisparo({ ...res, otro: nombreRival() });
+  if (res.lado === 'jugador' && res.puntos.some(p => p.res === 'eco')) t += ' El eco avisa que ahí hay un submarino: solo lo daña una recta inclinada.';
+  return t;
+}
+
+async function jugadorDispara() {
+  if (!miTurno() || ocupado) return;
+  const r = leer();
+  if (r.error || !r.lineas) return;
+  if (G.costoDisparo(r.lineas, S.N) > S.lados.jugador.energia) return;
+  if (enLineaAhora()) {
+    ocupado = true; $('disparar').disabled = true;
+    try {
+      const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas });
+      msgs.jugador = explicar({ ...res, lado: 'jugador' }); msgs.maquina = '';
+      nuevos.radar = { ...res, lado: 'jugador' };
+      ui.rafaga = false;
+      await refrescar(true);
+    } catch (e) { $('costo').textContent = e.message; }
+    finally { ocupado = false; if (S) actualizar(); }
+    return;
+  }
+  pararReloj();
+  const res = G.disparar(S, r.lineas);
+  msgs.jugador = explicar(res); msgs.maquina = '';
+  nuevos.radar = res;
+  if (S.fase === 'fin') { ui.rafaga = false; renderJuego(true); return fin(); }
+  G.terminarTurno(S);
+  const habiaRafaga = ui.rafaga; ui.rafaga = false;
+  renderJuego(habiaRafaga);
+  programarMaquina();
+}
+
+async function jugadorPasa(porTiempo) {
+  if (!miTurno() || ocupado) return;
+  if (enLineaAhora()) {
+    if (porTiempo) return; // el servidor pasa el turno solo
+    ocupado = true;
+    try { await rpc('br_pasar', { p_codigo: sala.codigo, p_token: sala.token }); msgs.jugador = 'Pasaste el turno y guardas la energía.'; msgs.maquina = ''; ui.rafaga = false; await refrescar(true); }
+    catch (e) { $('costo').textContent = e.message; }
+    finally { ocupado = false; }
+    return;
+  }
+  pararReloj();
+  if (porTiempo) { S.log.push({ lado: 'jugador', texto: 'Se acabó tu tiempo y pasó el turno.', ronda: S.ronda }); G.terminarTurno(S); msgs.jugador = 'Se acabó tu tiempo. Guardas la energía para el próximo turno.'; }
+  else { G.pasar(S); msgs.jugador = 'Pasaste el turno y guardas la energía.'; }
+  msgs.maquina = '';
+  const habia = ui.rafaga; ui.rafaga = false;
+  renderJuego(habia);
+  programarMaquina();
+}
+
+function programarMaquina() { clearTimeout(maqId); maqId = setTimeout(turnoMaquina, 1100); }
+
+function turnoMaquina() {
+  if (!S || S.fase !== 'jugando' || S.turno !== 'maquina') return;
+  const d = decidir(S);
+  if (d.pasar) { G.pasar(S); msgs.maquina = 'La máquina pasó el turno para guardar energía.'; }
+  else {
+    const res = G.disparar(S, d.lineas);
+    msgs.maquina = explicar(res);
+    nuevos.mia = res;
+    if (S.fase === 'fin') { renderJuego(false); return fin(); }
+    G.terminarTurno(S);
+  }
+  renderJuego(false);
+  iniciarReloj();
+}
+
+// ---------- reloj ----------
+function pararReloj() { clearInterval(relojId); relojId = null; $('reloj').textContent = ''; }
+function arrancarTic() {
+  clearInterval(relojId);
+  const tic = () => {
+    const s = Math.max(0, Math.ceil((finTurno - Date.now()) / 1000));
+    $('reloj').textContent = `${s} s`;
+    $('reloj').classList.toggle('poco', s <= 10);
+    if (s <= 0) {
+      if (enLineaAhora()) { clearInterval(relojId); relojId = null; } // el servidor pasa el turno
+      else jugadorPasa(true);
+    }
+  };
+  tic();
+  relojId = setInterval(tic, 250);
+}
+function iniciarReloj() {
+  pararReloj();
+  if (!S || !S.reloj || !miTurno()) return;
+  finTurno = Date.now() + DURACION * 1000;
+  arrancarTic();
+}
+function relojLinea(E) {
+  if (E.estado !== 'jugando' || !E.reloj || E.segundos == null) { pararReloj(); return; }
+  const nuevo = Date.now() + E.segundos * 1000;
+  if (!relojId || Math.abs(nuevo - finTurno) > 2000) { finTurno = nuevo; arrancarTic(); }
+}
+
+// ---------- fin ----------
+function fin() {
+  pararReloj();
+  const gano = S.ganador === 'jugador';
+  const rival = nombreRival();
+  $('finTit').textContent = gano ? `¡Ganaste! Hundiste la flota de ${enLineaAhora() ? rival : 'la máquina'}.` : `Ganó ${enLineaAhora() ? rival : 'la máquina'}. Esta vez hundió tu flota.`;
+  $('thRival').textContent = enLineaAhora() ? rival : 'Máquina';
+  const M = S.lados.maquina;
+  dibujar($('finMapa'), { N: S.N, marcas: M.marcas, barcos: M.flota, rayados: true, ultimo: [] });
+  const J = S.lados.jugador;
+  $('finTabla').innerHTML = [
+    ['Disparos', J.disparos, M.disparos],
+    ['Energía gastada', J.gasto, M.gasto],
+    ['Puntos de barco tocados', `${J.tocados} de 12`, `${M.tocados} de 12`],
+    ['Energía por punto tocado', J.tocados ? (J.gasto / J.tocados).toFixed(1) : '–', M.tocados ? (M.gasto / M.tocados).toFixed(1) : '–'],
+  ].map(r => `<tr><th>${r[0]}</th><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('');
+  $('fin').hidden = false;
+  $('otra').focus();
+}
+$('otra').addEventListener('click', () => { if (enLineaAhora()) return salirDeSala(); S = null; $('fin').hidden = true; renderPrep(); });
+$('abandonar').addEventListener('click', () => { if (enLineaAhora()) return salirDeSala(); pararReloj(); clearTimeout(maqId); S = null; renderPrep(); });
+
+// ---------- eventos del panel ----------
+const panel = $('juego');
+panel.addEventListener('input', e => {
+  const c = e.target.dataset?.c;
+  if (!c) return;
+  ui.c[c] = e.target.value;
+  actualizar();
+});
+panel.addEventListener('change', e => {
+  if (e.target.name === 'forma') { ui.forma = e.target.value; renderEcu(); actualizar(); }
+});
+panel.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.dataset?.c) { e.preventDefault(); jugadorDispara(); } });
+panel.addEventListener('click', e => {
+  const sg = e.target.closest('[data-sg]');
+  if (sg) {
+    const key = sg.dataset.sg + 'n', v = (ui.c[key] || '').trim();
+    ui.c[key] = v.startsWith('-') ? v.slice(1) : '-' + (v || '0');
+    const inp = $('f-' + key); if (inp) inp.value = ui.c[key];
+    actualizar();
+  }
+});
+$('disparar').addEventListener('click', jugadorDispara);
+$('salaBanner').addEventListener('click', async e => {
+  if (e.target.id !== 'copiar' || !S) return;
+  try { await navigator.clipboard.writeText(S.codigo); e.target.textContent = 'Copiado'; }
+  catch { e.target.textContent = `El código es ${S.codigo}`; }
+});
+$('pasar').addEventListener('click', () => jugadorPasa(false));
+$('rafaga').addEventListener('click', () => { ui.rafaga = !ui.rafaga; renderJuego(true); });
+$('radar').addEventListener('click', e => {
+  if (!S) return;
+  const p = puntoDe($('radar'), e);
+  if (!p) return;
+  const [x, y] = sel = p;
+  const m = S.lados.maquina.marcas[G.k(x, y)];
+  const nom = { agua: 'agua', tocado: 'tocado', hundido: 'barco hundido', eco: 'eco de submarino' }[m] || 'sin disparar';
+  $('coord').textContent = `Punto ${G.fmtPunto(x, y)}: ${nom}.`;
+  actualizar();
+});
+
+// ---------- arranque y recarga en caliente ----------
+function arrancar(d) {
+  if (EN_LINEA && sala) {
+    entrarEnLinea().catch(() => { sala = null; guardarSala(); S = null; renderPrep(); });
+    return;
+  }
+  if (d?.S?.modo === 'linea') d = { ...d, S: null };
+  if (d && d.S) {
+    ({ S, ui, opciones, prepFlota, msgs } = { ...{ ui, opciones, prepFlota, msgs }, ...d });
+  }
+  if (S) {
+    candidatas(S.rango);
+    renderJuego(true);
+    if (S.fase === 'fin') fin();
+    else if (S.turno === 'maquina') programarMaquina();
+    else iniciarReloj();
+  } else {
+    if (d?.opciones) opciones = d.opciones;
+    renderPrep();
+  }
+}
+window.claude?.hot?.snapshot?.(() => JSON.parse(JSON.stringify({ S, ui, opciones, prepFlota, msgs })));
+window.claude?.hot?.ready ? window.claude.hot.ready(arrancar) : arrancar(window.claude?.hot?.data ?? {});
