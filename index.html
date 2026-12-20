@@ -78,6 +78,19 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 .propuesta .btn{min-height:40px;font-size:17px;padding:4px 12px}
 .frases{display:flex;flex-wrap:wrap;gap:6px}
 .frases button{min-height:40px;padding:4px 10px;border:1.5px solid var(--line);border-radius:18px;background:var(--panel);cursor:pointer;font-size:16px}
+.aula{display:grid;gap:16px}
+.aulaCab .fila2{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
+.aulaCab .derecha{text-align:right}
+.grande{font-size:clamp(40px,7vw,72px);line-height:1.05;letter-spacing:.06em;font-weight:700}
+.partidas{display:grid;gap:16px}
+@media(min-width:1100px){.partidas.dos{grid-template-columns:1fr 1fr}}
+.dosRadares{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.dosRadares figure{margin:0}.dosRadares figcaption{font-size:16px;margin-bottom:4px}
+.dosRadares svg{width:100%;height:auto;display:block}
+.destacada{font-size:clamp(22px,3vw,34px)}
+.destacada .dosRadares{grid-template-columns:minmax(0,520px)}
+.flotasLista{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
+.tabla{width:100%;border-collapse:collapse;font-size:16px}.tabla th,.tabla td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
 .juego{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:900px){.juego{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}}
 .estado{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 14px;margin-bottom:8px}
@@ -130,11 +143,11 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 <body>
 <header><div class="in">
   <h1>Batalla de <span>Rectas</span></h1>
-  <p>Prototipo · contra la máquina, 1 contra 1 o por equipos · rangos 1 a 5</p>
+  <p>Prototipo · contra la máquina, 1 contra 1, por equipos o con toda la clase · rangos 1 a 5</p>
 </div></header>
 <main>
   <section id="prep" class="prep">
-    <div class="hoja">
+    <div class="hoja" id="hojaFlota">
       <h2>Tu flota</h2>
       <p class="nota" style="margin:0 0 8px">Cuatro barcos que suman 12 puntos, en línea horizontal, vertical o diagonal, sin tocarse. Elige un barco y su dirección, y toca el punto donde empieza. Para moverlo, tócalo y luego toca otro punto.</p>
       <div class="mapa"><svg id="prepMapa" aria-label="Tu flota en el tablero"></svg></div>
@@ -154,6 +167,7 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
         <div class="seg" id="opModo">
           <label><input type="radio" name="modo" value="maquina">La máquina</label>
           <label><input type="radio" name="modo" value="linea">Otra persona en línea</label>
+          <label><input type="radio" name="modo" value="aula">Mi clase (profesor)</label>
         </div>
       </fieldset>
       <p class="nota" id="sinLinea" hidden>El modo en línea funciona cuando el juego está en tu propio sitio, conectado a tu proyecto de Supabase. Dentro de claude.ai la página no puede conectarse a otros servidores.</p>
@@ -182,6 +196,19 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
         <p class="nota" style="margin:10px 0 4px">¿Te pasaron un código? Escríbelo para entrar a esa sala.</p>
         <div class="fila"><input id="codigoSala" class="codigo" type="text" maxlength="4" autocomplete="off" autocapitalize="characters" aria-label="Código de la sala" placeholder="ABCD"><button class="btn" id="buscarSala" type="button">Buscar la sala</button><button class="btn pri" id="entrarSala" type="button" hidden>Entrar</button></div>
         <div class="acciones" id="equiposSala" hidden></div>
+      </div>
+      <div id="opAula" hidden>
+        <p class="nota" style="margin:4px 0 8px">Proyectas la partida y tus estudiantes juegan desde el celular. Entran a esta página, escogen <i>Otra persona en línea</i> y escriben el código de la clase con un apodo. El juego los reparte en flotas; en cada turno todos proponen y el capitán, que rota, dispara.</p>
+        <fieldset><legend>Flotas</legend>
+          <div class="seg" id="opFlotas">
+            <label><input type="radio" name="flotas" value="2">2 flotas (una partida)</label>
+            <label><input type="radio" name="flotas" value="4">4 flotas (dos partidas a la vez)</label>
+          </div>
+        </fieldset>
+        <label class="campo" style="margin-top:8px">Minutos de juego <input id="opMinutos" type="number" min="3" max="60" step="1" inputmode="numeric" style="width:6em"></label>
+        <label class="chk"><input type="checkbox" id="opRelojAula"> Turnos de 60 segundos (si el capitán no dispara, pasa el turno)</label>
+        <div class="acciones"><button class="btn pri" id="crearClase" type="button">Crear la clase</button><button class="btn" id="volverClase" type="button" hidden></button></div>
+        <p class="nota">Solo se guarda el apodo que escribe cada estudiante y las rectas que propone, para tu reporte. No se pide correo ni nombre. La clase se borra sola en un día, y puedes borrarla antes.</p>
       </div>
       <div class="acciones" id="accMaquina"><button class="btn pri" id="empezar" type="button">Empezar a jugar</button></div>
       <p class="nota" id="faltan"></p>
@@ -247,11 +274,36 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
     </div>
   </section>
 
+  <section id="aula" class="aula" hidden>
+    <div class="hoja aulaCab">
+      <div class="fila2">
+        <div><span class="nota">Código de la clase</span><div class="grande" id="aCodigo"></div></div>
+        <div class="derecha"><span class="nota" id="aRelojTit">Tiempo</span><div class="grande" id="aReloj"></div></div>
+      </div>
+      <p id="aDonde"></p>
+      <p id="aEstado" aria-live="polite"></p>
+      <div class="acciones">
+        <button class="btn pri" id="aEmpezar" type="button">Empezar la partida</button>
+        <button class="btn" id="aPausa" type="button" hidden>Pausar</button>
+        <button class="btn" id="aTerminar" type="button" hidden>Terminar ahora</button>
+        <button class="btn" id="aReporte" type="button" hidden>Descargar el reporte</button>
+        <button class="btn" id="aDetalle" type="button" hidden>Descargar el detalle</button>
+        <button class="btn" id="aBorrar" type="button">Borrar la clase</button>
+        <button class="btn" id="aSalir" type="button">Volver al inicio</button>
+      </div>
+      <p class="error" id="aError" aria-live="polite"></p>
+    </div>
+    <div class="hoja destacada" id="aDestacada" hidden></div>
+    <div class="partidas" id="aPartidas"></div>
+    <div class="hoja" id="aInforme" hidden></div>
+    <div class="hoja" id="aAlumnos"></div>
+  </section>
+
   <div class="fin" id="fin" hidden>
     <div class="hoja" role="dialog" aria-modal="true" aria-labelledby="finTit">
       <h2 id="finTit"></h2>
       <svg id="finMapa" aria-label="La flota rival"></svg>
-      <table><thead><tr><th></th><th>Tú</th><th id="thRival">Máquina</th></tr></thead><tbody id="finTabla"></tbody></table>
+      <table><thead><tr><th></th><th id="thYo">Tú</th><th id="thRival">Máquina</th></tr></thead><tbody id="finTabla"></tbody></table>
       <div class="acciones"><button class="btn pri" id="otra" type="button">Otra partida</button></div>
     </div>
   </div>

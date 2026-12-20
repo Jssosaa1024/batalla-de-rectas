@@ -456,7 +456,7 @@ export function resumenDisparo(r) {
     t = `${suj ? `${suj} disparó` : yo ? 'Disparaste' : `${otro} disparó`} ${escrita} (costo ${r.costo}): ${partes.join('; ')}.`;
   }
   if (r.bono) t += suj ? ` ${suj} acertó el costo: +${r.bono} de energía para el equipo.` : yo ? ` Acertaste el costo: +${r.bono} de energía.` : ` ${otro} acertó el costo y ganó ${r.bono} de energía.`;
-  for (const h of r.hundidos) t += ` ¡${suj ? 'Hundieron' : yo ? 'Hundiste' : `${otro} hundió`} ${yo ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
+  for (const h of r.hundidos) t += ` ¡${suj ? 'Hundieron' : yo ? 'Hundiste' : `${otro} hundió`} ${yo || r.neutral ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
   return t;
 }
 export const limpiaTexto = t => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 40);

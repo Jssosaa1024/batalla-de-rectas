@@ -19,6 +19,7 @@ let sel = null;
 let finTurno = 0, relojId = null, maqId = null;
 let sala = null;      // { codigo, token } de la partida en línea
 let salaInfo = null;  // sala encontrada con un código, antes de entrar
+let clase = null;     // { codigo, token } de la clase que maneja el profesor (modo aula)
 let ultimoEvento = 0, versionVista = -1, pollId = null, finMostrado = false, ocupado = false;
 
 function nuevaUI(rango) {
@@ -31,6 +32,9 @@ try { Object.assign(opciones, JSON.parse(localStorage.getItem('batalla-rectas-op
 const guardarOpciones = () => { try { localStorage.setItem('batalla-rectas-opciones', JSON.stringify(opciones)); } catch {} };
 const guardarSala = () => { try { sala ? localStorage.setItem('batalla-rectas-sala', JSON.stringify(sala)) : localStorage.removeItem('batalla-rectas-sala'); } catch {} };
 if (EN_LINEA) { try { sala = JSON.parse(localStorage.getItem('batalla-rectas-sala') || 'null'); } catch {} }
+const guardarClase = () => { try { clase ? localStorage.setItem('batalla-rectas-clase', JSON.stringify(clase)) : localStorage.removeItem('batalla-rectas-clase'); } catch {} };
+if (EN_LINEA) { try { clase = JSON.parse(localStorage.getItem('batalla-rectas-clase') || 'null'); } catch {} }
+const reloj = seg => `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`;
 const enLineaAhora = () => S?.modo === 'linea';
 const nombreRival = () => enLineaAhora() ? (S.rivalNombre || 'Tu rival') : 'La máquina';
 
@@ -233,23 +237,37 @@ function renderPrep() {
   for (const i of document.querySelectorAll('input[name=tam]')) { i.checked = +i.value === (opciones.tam || 1); i.disabled = !!salaInfo; }
   $('opTam').closest('fieldset').hidden = !!salaInfo;
   $('opReloj').checked = !!opciones.reloj;
-  const linea = opciones.modo === 'linea';
+  const linea = opciones.modo === 'linea', profe = opciones.modo === 'aula';
+  const deClase = !!salaInfo?.aula;
   const lista = G.flotaCompleta(prepFlota, N);
-  $('opMaquina').hidden = linea;
-  $('accMaquina').hidden = linea;
-  $('sinLinea').hidden = !(linea && !EN_LINEA);
+  $('hojaFlota').hidden = profe || deClase;
+  $('opMaquina').hidden = linea || profe;
+  $('accMaquina').hidden = linea || profe;
+  $('sinLinea').hidden = !((linea || profe) && !EN_LINEA);
   $('opLinea').hidden = !(linea && EN_LINEA);
-  $('chkReloj').hidden = !!salaInfo;
+  $('opAula').hidden = !(profe && EN_LINEA);
+  $('chkReloj').hidden = !!salaInfo || profe;
+  $('fsRango').hidden = deClase;
+  for (const i of document.querySelectorAll('input[name=flotas]')) i.checked = +i.value === (opciones.flotas || 2);
+  $('opMinutos').value = opciones.minutos || 12;
+  $('opRelojAula').checked = opciones.relojAula !== false;
+  $('volverClase').hidden = !clase;
+  if (clase) $('volverClase').textContent = `Volver a la clase ${clase.codigo}`;
+  $('crearSala').hidden = deClase;
   $('apodo').value = opciones.apodo || '';
   $('empezar').disabled = !lista;
   $('crearSala').disabled = !lista || !!salaInfo;
   const equipos = salaInfo && (salaInfo.tam || 1) > 1;
   $('entrarSala').hidden = !salaInfo || equipos;
-  $('entrarSala').disabled = !lista;
+  $('entrarSala').disabled = !lista && !deClase;
+  $('entrarSala').textContent = deClase ? 'Entrar a la clase' : 'Entrar';
   $('salaInfo').hidden = !(linea && salaInfo);
   const eqs = $('equiposSala');
   eqs.hidden = !(linea && equipos);
-  if (salaInfo) {
+  if (deClase) {
+    $('salaInfo').textContent = `Clase ${salaInfo.codigo}, rango ${salaInfo.rango} (${G.RANGOS[salaInfo.rango].nombre}), ${salaInfo.flotas} flotas. `
+      + (salaInfo.estado === 'esperando' ? 'Escribe tu apodo y pulsa Entrar a la clase. El juego te pone en una flota.' : 'La partida ya empezó, pero todavía puedes entrar: escribe tu apodo y pulsa Entrar a la clase.');
+  } else if (salaInfo) {
     const seg = (salaInfo.tam || 1) > 1 ? 60 : 40;
     const formato = (salaInfo.tam || 1) > 1 ? `${salaInfo.tam} contra ${salaInfo.tam}, ` : '';
     $('salaInfo').textContent = `Sala ${salaInfo.codigo}, creada por ${salaInfo.anfitrion}. ${formato}rango ${salaInfo.rango} (${G.RANGOS[salaInfo.rango].nombre}), ${salaInfo.reloj ? `con reloj de ${seg} segundos` : 'sin reloj'}. `
@@ -265,7 +283,7 @@ function renderPrep() {
     }).join('');
   }
   const faltan = G.FLOTA.filter(f => !prepFlota.some(b => b.id === f.id)).map(f => f.nombre.toLowerCase());
-  $('faltan').textContent = lista || (equipos && (salaInfo.equipos || []).some(q => q.tiene_flota && q.libres > 0)) ? '' : `Antes de empezar, coloca: ${faltan.join(', ')}.`;
+  $('faltan').textContent = lista || profe || deClase || (equipos && (salaInfo.equipos || []).some(q => q.tiene_flota && q.libres > 0)) ? '' : `Antes de empezar, coloca: ${faltan.join(', ')}.`;
 }
 
 function puntoDe(svg, e) {
@@ -372,7 +390,8 @@ $('buscarSala').addEventListener('click', async () => {
   if (!/^[A-Z]{4}$/.test(c)) { $('prepError').textContent = 'El código tiene 4 letras.'; return; }
   try {
     const i = await rpc('br_info_sala', { p_codigo: c });
-    if (i.estado !== 'esperando') throw new Error((i.tam || 1) > 1 ? 'Esa sala ya está llena.' : 'Esa sala ya tiene dos jugadores.');
+    if (i.aula && i.estado === 'fin') throw new Error('Esa clase ya terminó.');
+    if (!i.aula && i.estado !== 'esperando') throw new Error((i.tam || 1) > 1 ? 'Esa sala ya está llena.' : 'Esa sala ya tiene dos jugadores.');
     salaInfo = i;
   } catch (e) { salaInfo = null; errorPrep(e); }
   renderPrep();
@@ -384,6 +403,12 @@ async function unirse(lado) {
   const eq = lado ? (salaInfo.equipos || []).find(q => q.lado === lado) : null;
   const conFlota = !eq || !eq.tiene_flota;
   try {
+    if (salaInfo.aula) {
+      const r = await rpc('br_aula_unirse', { p_codigo: salaInfo.codigo, p_apodo: apodo });
+      sala = { codigo: r.codigo, token: r.token }; guardarSala(); salaInfo = null;
+      await entrarEnLinea();
+      return;
+    }
     const args = { p_codigo: salaInfo.codigo, p_apodo: apodo, p_flota: conFlota ? limpiaFlota(prepFlota) : null };
     if (lado) args.p_lado = lado;
     const r = await rpc('br_unirse', args);
@@ -402,6 +427,7 @@ function textoEvento(ev, miLado, rival, miApodo, tam) {
   const sujeto = yo && ev.datos?.por && ev.datos.por !== miApodo ? ev.datos.por : null;
   if (ev.tipo === 'frase') return `${ev.datos?.apodo || '?'}: ${G.FRASES[ev.datos?.frase] || ''}`;
   if (ev.tipo === 'pasar') return sujeto ? `${sujeto} pasó el turno del equipo.` : yo ? 'Pasaste el turno.' : `${rival} pasó el turno.`;
+  if (ev.tipo === 'fin_tiempo') return 'Se acabó el tiempo de la clase.';
   if (ev.tipo === 'tiempo') return yo ? ((tam || 1) > 1 ? 'Se acabó el tiempo de tu equipo y pasó el turno.' : 'Se acabó tu tiempo y pasó el turno.') : `Se acabó el tiempo de ${rival} y pasó el turno.`;
   if (ev.tipo === 'sonar') return G.resumenSonar({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival, sujeto });
   return G.resumenDisparo({ tipo: ev.tipo, ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival, sujeto });
@@ -422,6 +448,7 @@ function desdeServidor(E) {
     tam: E.tam || 1, miApodo: E.apodo, puesto: E.puesto, miLado: E.lado,
     miembros: E.miembros || {}, capitan: E.capitan, soyCapitan: !!E.soy_capitan, propuestas: E.propuestas || [],
     segTurno: E.segundos_turno || 40,
+    aula: E.aula || null, empate: E.ganador === 'empate',
     chat: E.eventos.filter(ev => ev.tipo === 'frase').map(ev => textoEvento(ev, E.lado, rival)),
     log: E.eventos.filter(ev => ev.tipo !== 'frase').map(ev => ({ lado: ev.lado === E.lado ? 'jugador' : 'maquina', texto: textoEvento(ev, E.lado, rival, E.apodo, E.tam) })),
   };
@@ -471,9 +498,13 @@ async function refrescar(forzar) {
       msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival', E.apodo, E.tam);
       if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
     }
-    if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = S.tam > 1 ? `¡Ya están todos! ${textoCapitan()}` : `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
+    if (S.aula && antes.fase !== S.fase && S.fase === 'pausa') msgs.jugador = 'El profesor pausó la partida.';
+    else if (S.aula && antes.fase === 'pausa' && S.fase === 'jugando') msgs.jugador = S.turno === 'jugador' ? textoCapitan() : 'La partida sigue.';
+    else if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = S.tam > 1 ? `¡Ya están todos! ${textoCapitan()}` : `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
     else if (S.tam > 1 && S.fase === 'jugando' && antes.turno !== 'jugador' && S.turno === 'jugador') msgs.jugador = textoCapitan();
-  } else if (S.fase === 'esperando') msgs.jugador = S.tam > 1 ? 'Comparte el código de la sala. La partida empieza cuando estén todos.' : 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
+  } else if (S.aula && S.fase === 'esperando') msgs.jugador = `Estás en la Flota ${S.aula.flota}. La partida empieza cuando el profesor la inicie.`;
+  else if (S.aula && S.fase === 'pausa') msgs.jugador = 'El profesor pausó la partida.';
+  else if (S.fase === 'esperando') msgs.jugador = S.tam > 1 ? 'Comparte el código de la sala. La partida empieza cuando estén todos.' : 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
   else if (S.tam > 1 && S.fase === 'jugando') msgs.jugador = S.turno === 'jugador' ? textoCapitan() : `Ahora juega ${S.rivalNombre}.`;
   else if (S.fase === 'jugando' && E.eventos.length === 0) msgs.jugador = S.turno === 'jugador' ? 'Empiezas tú: escribe tu primera recta.' : `Entraste a la sala de ${S.rivalNombre}. Empieza ${S.rivalNombre}.`;
   ultimoEvento = ultimoId; versionVista = E.version;
@@ -551,7 +582,7 @@ function actualizar() {
   const p = previa();
   const r = p.r;
   let txt = '', puede = false;
-  if (!miTurno()) txt = S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? (enEquipo() ? 'Cuando estén todos, empieza la partida.' : 'Cuando entre tu rival, podrás disparar.') : '';
+  if (!miTurno()) txt = S.fase === 'pausa' ? 'Pausa: el profesor detuvo la partida.' : S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? (S.aula ? 'Cuando el profesor empiece, podrás proponer rectas.' : enEquipo() ? 'Cuando estén todos, empieza la partida.' : 'Cuando entre tu rival, podrás disparar.') : '';
   else if (r.error && !r.lineas?.length) txt = `<span class="error">${esc(r.error)}</span>`;
   else if (r.error) txt = `<span class="error">${esc(r.error)}</span>`;
   else if (ui.torpedo) {
@@ -573,6 +604,7 @@ function actualizar() {
   $('costo').innerHTML = txt;
   if (proponiendo() && puede) txt += ` Propónsela a ${esc(nombreCapitan())}, que es quien dispara en este turno.`;
   if (proponiendo() && !puede && r && !r.error && r.lineas?.length && !ui.torpedo) { puede = true; txt += ' Igual puedes proponerla.'; }
+  if (proponiendo() && S.aula && r?.error && !ui.torpedo && escribioAlgo()) puede = true; // en clase, una recta mal escrita va al reporte
   $('costo').innerHTML = txt;
   $('disparar').disabled = !puede;
   $('disparar').textContent = ui.torpedo ? 'Lanzar torpedo' : proponiendo() ? 'Proponer esta recta' : 'Disparar';
@@ -605,11 +637,13 @@ function renderJuego(completo) {
   const L = S.lados.jugador, M = S.lados.maquina, R = RANGO();
   if (completo) renderEcu();
   const rival = nombreRival();
-  $('turno').textContent = S.fase === 'esperando' ? (enEquipo() ? 'Esperando a los demás jugadores' : 'Esperando a tu rival') : S.fase !== 'jugando' ? 'Partida terminada'
+  $('turno').textContent = S.fase === 'pausa' ? 'Pausa' : S.aula && S.fase === 'esperando' ? 'Esperando al profesor' : S.fase === 'esperando' ? (enEquipo() ? 'Esperando a los demás jugadores' : 'Esperando a tu rival') : S.fase !== 'jugando' ? 'Partida terminada'
     : miTurno() ? (enEquipo() ? (S.soyCapitan ? `Eres el capitán · ronda ${S.ronda}` : `Turno de tu equipo · capitán: ${nombreCapitan()}`) : `Tu turno · ronda ${S.ronda}`) : `Turno de ${rival}…`;
   const bn = $('salaBanner');
   bn.hidden = !enLineaAhora();
-  if (enLineaAhora()) bn.innerHTML = `Sala <b>${esc(S.codigo)}</b> ${S.fase === 'esperando'
+  if (enLineaAhora() && S.aula) bn.innerHTML = `Clase <b>${esc(S.aula.codigo)}</b> · Flota ${S.aula.flota} contra Flota ${S.aula.flota_rival}`
+    + (S.aula.restante != null ? ` · quedan ${reloj(S.aula.restante)}` : '');
+  else if (enLineaAhora()) bn.innerHTML = `Sala <b>${esc(S.codigo)}</b> ${S.fase === 'esperando'
     ? (enEquipo() ? ((f) => `· ${S.tam} contra ${S.tam}. ${f === 1 ? 'Falta 1 jugador' : `Faltan ${f} jugadores`}. Pásales este código.`)(2 * S.tam - [1, 2].reduce((a, l) => a + (S.miembros[l]?.length || 0), 0)) : '· Pásale este código a tu rival para que entre.') + ' <button class="btn" type="button" id="copiar">Copiar código</button>'
     : `· contra ${esc(rival)}`}`;
   $('titMia').textContent = `Tu tablero (donde dispara ${enLineaAhora() ? rival : 'la máquina'})`;
@@ -654,8 +688,8 @@ function renderEquipo() {
   const mios = S.miembros[S.miLado] || [], suyos = S.miembros[3 - S.miLado] || [];
   const cap = S.fase === 'jugando' && S.turno === 'jugador' ? S.capitan : null;
   const nombre = (a, i) => `${esc(a)}${a === S.miApodo ? ' (tú)' : ''}${cap === i + 1 ? ' · <b>capitán de este turno</b>' : ''}`;
-  $('equipoInfo').innerHTML = `<b>Tu equipo</b>: ${mios.map(nombre).join(', ') || 'solo tú'}.<br><b>${esc(S.rivalNombre || 'Equipo rival')}</b>: ${suyos.map(esc).join(', ') || 'nadie todavía'}.`
-    + (S.fase === 'jugando' ? '<br>El capitán cambia cada turno de tu equipo.' : '');
+  $('equipoInfo').innerHTML = `<b>${S.aula ? `Tu flota (Flota ${S.aula.flota})` : 'Tu equipo'}</b>: ${mios.map(nombre).join(', ') || 'solo tú'}.<br><b>${esc(S.rivalNombre || 'Equipo rival')}</b>: ${suyos.map(esc).join(', ') || 'nadie todavía'}.`
+    + (S.fase === 'jugando' ? `<br>El capitán cambia cada turno de tu ${S.aula ? 'flota' : 'equipo'}.` : '');
   const props = S.turno === 'jugador' && S.fase === 'jugando' ? S.propuestas : [];
   $('propuestas').innerHTML = props.length ? `<h3>Rectas propuestas</h3>` + props.map(p => {
     const recta = p.lineas.map(l => G.fmtRecta(l)).join(' y ');
@@ -668,25 +702,46 @@ function renderEquipo() {
   $('chat').innerHTML = S.chat.slice().reverse().slice(0, 12).map(t => `<li>${esc(t)}</li>`).join('');
 }
 
+function escribioAlgo() {
+  return Object.entries(ui.c).some(([k, v]) => String(v ?? '').trim() && !/d$/.test(k));
+}
+// Lo que el estudiante escribió, tal cual, para el reporte de una recta mal escrita.
+function textoEscrito() {
+  const v = k => { const n = String(ui.c[k + 'n'] ?? '').trim() || '?', d = String(ui.c[k + 'd'] ?? '1').trim(); return d && d !== '1' ? `${n}/${d}` : n; };
+  const t = ui.forma === 'libre' ? [ui.c.libre, ui.c.libre2].filter(Boolean).join(' ; ')
+    : ui.forma === 'dos' ? `por (${v('x1')}, ${v('y1')}) y (${v('x2')}, ${v('y2')})`
+    : ui.forma === 'x' ? `x = ${v('a')}` : ui.forma === 'y' ? `y = ${v('b')}` : `y = (${v('m')})x + (${v('b')})`;
+  return t.slice(0, 60);
+}
 async function proponer() {
   const r = leer();
-  if (r.error || !r.lineas || ui.torpedo) return;
+  if (ui.torpedo) return;
+  if (r.error && S.aula) {
+    ocupado = true;
+    try { await rpc('br_intento', { p_codigo: sala.codigo, p_token: sala.token, p_texto: textoEscrito(), p_forma: ui.forma, p_error: r.error }); }
+    catch {}
+    finally { ocupado = false; }
+    msgs.jugador = `Esa recta todavía no está bien escrita: ${r.error} Corrígela y proponla otra vez.`;
+    renderJuego(false);
+    return;
+  }
+  if (r.error || !r.lineas) return;
   ocupado = true; $('disparar').disabled = true;
   try {
-    await rpc('br_proponer', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_texto: r.texto || null });
+    await rpc('br_proponer', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_texto: r.texto || null, p_forma: ui.forma });
     msgs.jugador = `Le propusiste ${r.lineas.map(l => G.fmtRecta(l)).join(' y ')} a ${nombreCapitan()}. Puedes cambiarla cuando quieras: vale la última.`;
     await refrescar(true);
   } catch (e) { $('costo').textContent = e.message; }
   finally { ocupado = false; if (S) actualizar(); }
 }
 
-async function dispararLineas(lineas, texto) {
+async function dispararLineas(lineas, texto, forma, de) {
   const R = RANGO();
   const pt = ($('prediccion').value || '').trim();
   const prediccion = R.bono && /^\d{1,2}$/.test(pt) ? +pt : null;
   ocupado = true; $('disparar').disabled = true;
   try {
-    const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: lineas, p_prediccion: prediccion, p_texto: texto || null });
+    const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: lineas, p_prediccion: prediccion, p_texto: texto || null, p_forma: forma || null, p_de: de ?? null });
     msgs.jugador = explicar({ ...res, tipo: 'disparo', texto, lado: 'jugador' }); msgs.maquina = '';
     nuevos.radar = { ...res, lado: 'jugador' };
     ui.rafaga = false;
@@ -704,6 +759,7 @@ function explicar(res) {
 async function jugadorDispara() {
   if (!miTurno() || ocupado) return;
   if (proponiendo()) return proponer();
+  if (S.fase !== 'jugando') return;
   const r = leer();
   if (r.error || !r.lineas) return;
   const R = RANGO();
@@ -714,7 +770,7 @@ async function jugadorDispara() {
   if (enLineaAhora()) {
     ocupado = true; $('disparar').disabled = true;
     try {
-      const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_prediccion: prediccion, p_texto: r.texto });
+      const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_prediccion: prediccion, p_texto: r.texto, p_forma: ui.forma });
       msgs.jugador = explicar({ ...res, tipo: 'disparo', texto: r.texto, lado: 'jugador' }); msgs.maquina = '';
       nuevos.radar = { ...res, lado: 'jugador' };
       ui.rafaga = false;
@@ -855,8 +911,14 @@ function fin() {
   pararReloj();
   const gano = S.ganador === 'jugador';
   const rival = nombreRival();
-  $('finTit').textContent = gano ? `¡Ganaste! Hundiste la flota de ${enLineaAhora() ? rival : 'la máquina'}.` : `Ganó ${enLineaAhora() ? rival : 'la máquina'}. Esta vez hundió tu flota.`;
+  const porTiempo = S.aula && S.lados.jugador.tocados < 12 && S.lados.maquina.tocados < 12;
+  $('finTit').textContent = porTiempo
+    ? (S.empate ? `Se acabó el tiempo: empate, con ${S.lados.jugador.tocados} puntos tocados cada flota.`
+      : gano ? `¡Ganó tu flota! Se acabó el tiempo y tocaron más puntos que la ${rival}.` : `Ganó la ${rival}: se acabó el tiempo y tocó más puntos.`)
+    : S.aula ? (gano ? `¡Ganó tu flota! Hundieron la ${rival}.` : `Ganó la ${rival}. Esta vez hundió a tu flota.`)
+    : gano ? `¡Ganaste! Hundiste la flota de ${enLineaAhora() ? rival : 'la máquina'}.` : `Ganó ${enLineaAhora() ? rival : 'la máquina'}. Esta vez hundió tu flota.`;
   $('thRival').textContent = enLineaAhora() ? rival : 'Máquina';
+  $('thYo').textContent = S.aula ? 'Tu flota' : enEquipo() ? 'Tu equipo' : 'Tú';
   const M = S.lados.maquina;
   dibujar($('finMapa'), { N: S.N, marcas: M.marcas, barcos: M.flota, rayados: true, ultimo: [] });
   const J = S.lados.jugador;
@@ -911,7 +973,7 @@ $('propuestas').addEventListener('click', e => {
   const b = e.target.closest('button[data-prop]');
   if (!b || !puedoDisparar() || ocupado) return;
   const p = S.propuestas.find(q => q.puesto === +b.dataset.prop);
-  if (p) dispararLineas(p.lineas, p.texto);
+  if (p) dispararLineas(p.lineas, p.texto, p.forma, p.puesto);
 });
 let fraseHasta = 0;
 $('frases').addEventListener('click', async e => {
@@ -932,8 +994,247 @@ $('radar').addEventListener('click', e => {
   actualizar();
 });
 
+
+// ---------- modo aula: pantalla del profesor ----------
+// La pantalla del profesor se proyecta: muestra las partidas sin la posición de los barcos (solo los hundidos),
+// quién es el capitán, las propuestas (si el profesor las abre) y el reloj de la clase.
+const NOMBRE_FORMA = { x: 'x = a', y: 'y = b', mx: 'y = mx + b', dos: 'Por dos puntos', libre: 'Ecuación escrita', torpedo: 'Torpedo de cruce', sonar: 'Sonar' };
+const COMPETENCIA = { x: 'Interpretación y representación', y: 'Interpretación y representación', mx: 'Formulación y ejecución',
+  dos: 'Formulación y ejecución', libre: 'Formulación y ejecución', torpedo: 'Formulación y ejecución', sonar: 'Formulación y ejecución' };
+let A = null, aPoll = null, aTic = null, aVersion = -1, aFinTurno = {}, aFinClase = null, aAbiertas = new Set(), aBorrarHasta = 0, aOcupado = false;
+
+$('opFlotas').addEventListener('change', e => { opciones.flotas = +e.target.value; guardarOpciones(); });
+$('opMinutos').addEventListener('change', e => { const v = Math.round(+e.target.value); opciones.minutos = v >= 3 && v <= 60 ? v : 12; guardarOpciones(); renderPrep(); });
+$('opRelojAula').addEventListener('change', e => { opciones.relojAula = e.target.checked; guardarOpciones(); });
+$('crearClase').addEventListener('click', async () => {
+  if (ocupado) return;
+  $('prepError').textContent = ''; ocupado = true; $('crearClase').disabled = true;
+  try {
+    const r = await rpc('br_aula_crear', { p_rango: opciones.rango, p_flotas: opciones.flotas || 2, p_minutos: opciones.minutos || 12, p_reloj: opciones.relojAula !== false });
+    clase = { codigo: r.codigo, token: r.token }; guardarClase();
+    await abrirClase();
+  } catch (e) { errorPrep(e); } finally { ocupado = false; $('crearClase').disabled = false; }
+});
+$('volverClase').addEventListener('click', () => abrirClase().catch(errorPrep));
+
+async function abrirClase() {
+  A = null; aVersion = -1; aAbiertas = new Set();
+  $('prep').hidden = true; $('juego').hidden = true; $('aula').hidden = false;
+  $('aInforme').hidden = true; $('aError').textContent = '';
+  await refrescarClase(true);
+  clearInterval(aPoll); aPoll = setInterval(() => refrescarClase(false).catch(() => {}), 2000);
+  clearInterval(aTic); aTic = setInterval(ticClase, 250);
+  window.scrollTo({ top: 0 });
+}
+function cerrarClase(borrada) {
+  clearInterval(aPoll); clearInterval(aTic); aPoll = aTic = null; A = null;
+  if (borrada) { clase = null; guardarClase(); }
+  $('aula').hidden = true; renderPrep();
+}
+async function refrescarClase(forzar) {
+  if (!clase) return;
+  let E;
+  try { E = await rpc('br_aula_estado', { p_codigo: clase.codigo, p_token: clase.token }); }
+  catch (e) {
+    if (/No encontré esa clase/.test(e.message)) { cerrarClase(true); $('prepError').textContent = 'Esa clase ya no existe.'; return; }
+    $('aError').textContent = e.message; return;
+  }
+  $('aError').textContent = '';
+  const ahora = Date.now();
+  aFinClase = E.restante != null ? ahora + E.restante * 1000 : null;
+  aFinTurno = {};
+  for (const P of E.partidas) if (P.segundos != null) aFinTurno[P.par] = ahora + P.segundos * 1000;
+  const antes = A;
+  A = E;
+  if (!forzar && antes && E.version === aVersion) return;
+  aVersion = E.version;
+  renderClase();
+  if (E.estado === 'fin' && antes && antes.estado !== 'fin') mostrarInforme().catch(e => { $('aError').textContent = e.message; });
+}
+function ticClase() {
+  if (!A) return;
+  const ahora = Date.now();
+  const restante = aFinClase && A.estado === 'jugando' ? Math.max(0, Math.ceil((aFinClase - ahora) / 1000)) : A.restante;
+  $('aReloj').textContent = A.estado === 'esperando' ? reloj(A.minutos * 60) : restante != null ? reloj(restante) : '0:00';
+  for (const P of A.partidas) {
+    const el = document.querySelector(`[data-seg="${P.par}"]`);
+    if (!el) continue;
+    if (P.segundos == null) { el.textContent = ''; continue; }
+    el.textContent = A.estado === 'jugando' ? ` · ${Math.max(0, Math.ceil((aFinTurno[P.par] - ahora) / 1000))} s` : ` · ${P.segundos} s`;
+  }
+}
+const nombreFlota = n => `Flota ${n}`;
+function lineasTexto(lineas, texto) {
+  const recta = lineas.map(l => G.fmtRecta(l)).join(' y ');
+  return texto && lineas.length === 1 && texto !== recta ? `${texto}, o sea ${recta}` : recta;
+}
+function renderClase() {
+  const E = A, N = G.RANGOS[E.rango].N;
+  $('aCodigo').textContent = E.codigo;
+  const sitio = window.location.origin + window.location.pathname;
+  $('aDonde').innerHTML = `Entren a <b>${esc(sitio)}</b>, escojan <i>Otra persona en línea</i>, escriban el código <b>${esc(E.codigo)}</b> y un apodo. Rango ${E.rango} (${esc(G.RANGOS[E.rango].nombre)}).`;
+  const n = E.alumnos.length;
+  $('aRelojTit').textContent = E.estado === 'esperando' ? `Partida de ${E.minutos} minutos` : E.estado === 'pausa' ? 'En pausa' : E.estado === 'fin' ? 'Terminó' : 'Quedan';
+  $('aEstado').textContent = E.estado === 'esperando' ? `${n} ${n === 1 ? 'estudiante ha entrado' : 'estudiantes han entrado'}. Cuando estén todos, pulsa Empezar la partida. Los que lleguen tarde entran a la flota con menos gente.`
+    : E.estado === 'pausa' ? 'Partida en pausa: nadie puede disparar. Buen momento para discutir una propuesta.'
+    : E.estado === 'fin' ? 'La partida terminó. Descarga el reporte antes de borrar la clase.'
+    : `${n} estudiantes jugando.`;
+  $('aEmpezar').hidden = E.estado !== 'esperando';
+  $('aPausa').hidden = !['jugando', 'pausa'].includes(E.estado);
+  $('aPausa').textContent = E.estado === 'pausa' ? 'Seguir' : 'Pausar';
+  $('aTerminar').hidden = !['jugando', 'pausa'].includes(E.estado);
+  $('aReporte').hidden = $('aDetalle').hidden = E.estado === 'esperando';
+  // propuesta en grande
+  const d = E.destacada, dz = $('aDestacada');
+  dz.hidden = !d;
+  if (d) {
+    const P = E.partidas.find(q => q.par === d.par);
+    const blanco = P?.lados.find(l => l.flota !== d.flota);
+    dz.innerHTML = `<p style="margin:0 0 8px">Propuesta de <b>${esc(d.apodo)}</b> (${nombreFlota(d.flota)}): <b>${esc(lineasTexto(d.lineas, d.texto))}</b></p>
+      <div class="dosRadares"><figure><figcaption>Así pasaría por las aguas de la ${nombreFlota(blanco?.flota ?? '')}</figcaption><svg id="aRadarDest"></svg></figure></div>
+      <div class="acciones"><button class="btn" type="button" id="aQuitar">Quitar de la pantalla</button></div>`;
+    const pts = new Map();
+    for (const l of d.lineas) for (const p of G.puntosDe(l, N)) pts.set(G.k(...p), p);
+    dibujar($('aRadarDest'), { N, marcas: blanco?.marcas || {}, rayados: true, barcos: blanco?.barcos || [], ultimo: [], preview: { lineas: d.lineas, puntos: [...pts.values()], verRecta: true } });
+  }
+  // partidas
+  const box = $('aPartidas');
+  box.classList.toggle('dos', E.partidas.length > 1);
+  box.innerHTML = E.estado === 'esperando' ? '' : E.partidas.map(P => {
+    const [L1, L2] = P.lados;
+    if (!L1 || !L2) return '';
+    const enTurno = P.lados.find(l => l.lado === P.turno);
+    const titulo = `${nombreFlota(L1.flota)} contra ${nombreFlota(L2.flota)}`;
+    const estado = P.estado === 'fin'
+      ? (P.ganador === 0 ? 'Terminó en empate.' : `Ganó la ${nombreFlota(P.lados.find(l => l.lado === P.ganador).flota)}.`)
+      : `Turno de la ${nombreFlota(enTurno.flota)} · capitán: <b>${esc(P.capitan || '?')}</b><span data-seg="${P.par}"></span>`;
+    const fig = (agua, tira) => `<figure><figcaption>Aguas de la ${nombreFlota(agua.flota)} · la ${nombreFlota(tira.flota)} tocó ${tira.tocados} de 12 · energía ${tira.energia}</figcaption><svg id="aRadar${P.par}_${agua.lado}"></svg></figure>`;
+    const props = P.propuestas || [];
+    const abierta = aAbiertas.has(P.par);
+    const lista = props.length ? props.map(p => `<div class="propuesta"><span><b>${esc(p.apodo)}</b>: ${esc(lineasTexto(p.lineas, p.texto))}</span><button class="btn" type="button" data-destacar="${P.par}:${p.puesto}">Mostrar en grande</button></div>`).join('') : '<p class="nota">Todavía no hay propuestas en este turno.</p>';
+    const evs = (P.eventos || []).slice().reverse().slice(0, 5).map(ev => {
+      const de = P.lados.find(l => l.lado === ev.lado);
+      return `<li>${esc(textoEvento({ ...ev, datos: { ...ev.datos, neutral: true } }, -1, de ? nombreFlota(de.flota) : '?', null, 40))}</li>`;
+    }).join('');
+    return `<div class="hoja"><h2 style="margin-top:0">${titulo}</h2>
+      <p>${estado}${P.estado !== 'fin' ? ` <button class="btn" type="button" data-saltar="${P.par}">Pasar al siguiente capitán</button>` : ''}</p>
+      <div class="dosRadares">${fig(L2, L1)}${fig(L1, L2)}</div>
+      ${P.estado !== 'fin' ? `<p><button class="btn" type="button" data-props="${P.par}">${abierta ? 'Ocultar' : 'Ver'} las propuestas de la ${nombreFlota(enTurno.flota)} (${props.length})</button></p>${abierta ? lista : ''}` : ''}
+      <h3>Últimas jugadas</h3><ol class="log">${evs}</ol></div>`;
+  }).join('');
+  for (const P of E.partidas) for (const Ld of P.lados) {
+    const svg = $(`aRadar${P.par}_${Ld.lado}`);
+    if (!svg) continue;
+    const otro = P.lados.find(l => l.lado !== Ld.lado);
+    dibujar(svg, { N, marcas: Ld.marcas, rayados: true, barcos: Ld.barcos, ultimo: otro?.ultimo || [] });
+  }
+  // estudiantes por flota
+  const porFlota = Array.from({ length: E.flotas }, (_, i) => E.alumnos.filter(a => a.flota === i + 1));
+  $('aAlumnos').innerHTML = `<h2 style="margin-top:0">Estudiantes (${n})</h2><div class="flotasLista">${porFlota.map((l, i) =>
+    `<div><b>${nombreFlota(i + 1)}</b> (${l.length})<br>${l.map(a => esc(a.apodo)).join(', ') || '<span class="nota">nadie todavía</span>'}</div>`).join('')}</div>`;
+  ticClase();
+}
+
+async function accionClase(fn, args) {
+  if (aOcupado) return;
+  aOcupado = true; $('aError').textContent = '';
+  try { await rpc(fn, { p_codigo: clase.codigo, p_token: clase.token, ...args }); await refrescarClase(true); }
+  catch (e) { $('aError').textContent = e.message; }
+  finally { aOcupado = false; }
+}
+$('aEmpezar').addEventListener('click', () => {
+  if (!A) return;
+  const N = G.RANGOS[A.rango].N;
+  // flotas al azar: la pantalla del profesor no las muestra
+  const flotas = Array.from({ length: A.flotas }, () => limpiaFlota(G.colocarFlota(N)));
+  accionClase('br_aula_empezar', { p_flotas: flotas });
+});
+$('aPausa').addEventListener('click', () => A && accionClase('br_aula_pausa', { p_pausar: A.estado === 'jugando' }));
+$('aTerminar').addEventListener('click', () => accionClase('br_aula_terminar', {}).then(() => mostrarInforme()).catch(() => {}));
+$('aPartidas').addEventListener('click', e => {
+  const s = e.target.closest('[data-saltar]'), d = e.target.closest('[data-destacar]'), p = e.target.closest('[data-props]');
+  if (s) accionClase('br_aula_saltar', { p_par: +s.dataset.saltar });
+  if (d) { const [par, puesto] = d.dataset.destacar.split(':').map(Number); accionClase('br_aula_destacar', { p_par: par, p_puesto: puesto }); }
+  if (p) { const k = +p.dataset.props; aAbiertas.has(k) ? aAbiertas.delete(k) : aAbiertas.add(k); renderClase(); }
+});
+$('aDestacada').addEventListener('click', e => { if (e.target.id === 'aQuitar') accionClase('br_aula_destacar', { p_par: 0, p_puesto: null }); });
+$('aSalir').addEventListener('click', () => cerrarClase(false));
+$('aBorrar').addEventListener('click', async () => {
+  const b = $('aBorrar');
+  if (Date.now() > aBorrarHasta) {
+    aBorrarHasta = Date.now() + 5000; b.textContent = 'Toca otra vez para borrar todo';
+    setTimeout(() => { if (Date.now() >= aBorrarHasta) b.textContent = 'Borrar la clase'; }, 5100);
+    return;
+  }
+  aBorrarHasta = 0; b.textContent = 'Borrar la clase';
+  try { await rpc('br_aula_borrar', { p_codigo: clase.codigo, p_token: clase.token }); cerrarClase(true); $('prepError').textContent = 'Borraste la clase, sus partidas y el registro de los estudiantes.'; }
+  catch (e) { $('aError').textContent = e.message; }
+});
+
+// ---------- reporte ----------
+function resumenAlumnos(R) {
+  const filas = new Map(R.alumnos.map(a => [a.apodo, { apodo: a.apodo, flota: a.flota, propuestas: 0, bien: 0, mal: 0, disparos: 0, suyasDisparadas: 0, tocados: 0, formas: {}, competencias: {} }]));
+  const fila = (ap, fl) => { if (!filas.has(ap)) filas.set(ap, { apodo: ap, flota: fl, propuestas: 0, bien: 0, mal: 0, disparos: 0, suyasDisparadas: 0, tocados: 0, formas: {}, competencias: {} }); return filas.get(ap); };
+  for (const r of R.registro) {
+    const f = fila(r.apodo, r.flota);
+    const cuenta = forma => { if (!forma) return; f.formas[forma] = (f.formas[forma] || 0) + 1; const c = COMPETENCIA[forma]; if (c) f.competencias[c] = (f.competencias[c] || 0) + 1; };
+    if (r.tipo === 'intento') { f.mal++; cuenta(r.forma); }
+    else if (r.tipo === 'propuesta') { f.propuestas++; f.bien++; cuenta(r.forma); }
+    else {
+      f.disparos++;
+      const autor = r.de ? fila(r.de, r.flota) : f;
+      autor.suyasDisparadas++; autor.tocados += r.tocados || 0;
+      if (!r.de) { f.bien++; cuenta(r.forma); }
+    }
+  }
+  return [...filas.values()].sort((a, b) => a.flota - b.flota || a.apodo.localeCompare(b.apodo));
+}
+const listaFormas = o => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${NOMBRE_FORMA[k] || k} (${v})`).join(', ');
+const masPracticada = o => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+async function traerReporte() { return rpc('br_aula_reporte', { p_codigo: clase.codigo, p_token: clase.token }); }
+async function mostrarInforme() {
+  const R = await traerReporte(), filas = resumenAlumnos(R);
+  const el = $('aInforme');
+  el.hidden = false;
+  el.innerHTML = `<h2 style="margin-top:0">Reporte por estudiante</h2>
+    <p class="nota">Rectas escritas = propuestas, rectas mal escritas que intentaron proponer y rectas propias que dispararon como capitán. La competencia del Icfes sale de la forma de cada recta.</p>
+    <div style="overflow-x:auto"><table class="tabla"><thead><tr><th>Apodo</th><th>Flota</th><th>Bien escritas</th><th>Mal escritas</th><th>Disparos como capitán</th><th>Sus rectas disparadas</th><th>Puntos tocados</th><th>Formas</th></tr></thead><tbody>
+    ${filas.map(f => `<tr><td>${esc(f.apodo)}</td><td>${f.flota}</td><td>${f.bien}</td><td>${f.mal}</td><td>${f.disparos}</td><td>${f.suyasDisparadas}</td><td>${f.tocados}</td><td>${esc(listaFormas(f.formas))}</td></tr>`).join('')}
+    </tbody></table></div>`;
+}
+function bajarCSV(nombre, filas) {
+  const celda = v => { const t = String(v ?? ''); return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const csv = '\ufeff' + filas.map(f => f.map(celda).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+$('aReporte').addEventListener('click', async () => {
+  try {
+    const R = await traerReporte(), filas = resumenAlumnos(R);
+    bajarCSV(`batalla-de-rectas-${R.codigo}-reporte.csv`, [
+      ['Apodo', 'Flota', 'Rectas escritas', 'Bien escritas', 'Mal escritas', 'Propuestas al capitán', 'Disparos como capitán', 'Sus rectas disparadas', 'Puntos tocados con sus rectas', 'Formas usadas', 'Competencia más practicada'],
+      ...filas.map(f => [f.apodo, f.flota, f.bien + f.mal, f.bien, f.mal, f.propuestas, f.disparos, f.suyasDisparadas, f.tocados, listaFormas(f.formas), masPracticada(f.competencias)])]);
+    await mostrarInforme();
+  } catch (e) { $('aError').textContent = e.message; }
+});
+$('aDetalle').addEventListener('click', async () => {
+  try {
+    const R = await traerReporte();
+    const TIPO = { propuesta: 'Propuesta', intento: 'Mal escrita', disparo: 'Disparo', torpedo: 'Torpedo', sonar: 'Sonar' };
+    bajarCSV(`batalla-de-rectas-${R.codigo}-detalle.csv`, [
+      ['Hora', 'Apodo', 'Flota', 'Jugada', 'Forma', 'Recta', 'Bien escrita', 'Error', 'Recta escrita por', 'Puntos tocados', 'Competencia'],
+      ...R.registro.map(r => [new Date(r.creado).toLocaleTimeString('es-CO'), r.apodo, r.flota, TIPO[r.tipo] || r.tipo, NOMBRE_FORMA[r.forma] || r.forma || '',
+        r.texto || '', r.valida ? 'sí' : 'no', r.error || '', r.de || '', r.tocados ?? '', COMPETENCIA[r.forma] || ''])]);
+  } catch (e) { $('aError').textContent = e.message; }
+});
+
 // ---------- arranque y recarga en caliente ----------
 function arrancar(d) {
+  if (EN_LINEA && clase && !sala) {
+    abrirClase().catch(() => { cerrarClase(false); });
+    return;
+  }
   if (EN_LINEA && sala) {
     entrarEnLinea().catch(() => { sala = null; guardarSala(); S = null; renderPrep(); });
     return;

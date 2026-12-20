@@ -213,4 +213,88 @@ test('modo equipos 2 contra 2: flota compartida, capitán que rota, propuestas y
   assert.equal(ed.soy_capitan, true); // segundo turno del equipo 2: Dani
 });
 
+test('modo aula: clase de 4 flotas, capitán que rota, pausa, saltar capitán, fin por tiempo y reporte', async () => {
+  const P = await rpc('br_aula_crear', { p_rango: 2, p_flotas: 4, p_minutos: 12, p_reloj: true });
+  assert.match(P.codigo, /^[A-Z]{4}$/);
+  const info = await rpc('br_info_sala', { p_codigo: P.codigo.toLowerCase() });
+  assert.equal(info.aula, true); assert.equal(info.flotas, 4); assert.equal(info.alumnos, 0);
+  const nombres = ['Ana', 'Beto', 'Caro', 'Dani', 'Eva', 'Fito', 'Gabi', 'Hugo', 'Iris'];
+  const al = {};
+  for (const n of nombres) al[n] = await rpc('br_aula_unirse', { p_codigo: P.codigo, p_apodo: n });
+  assert.deepEqual(nombres.map(n => al[n].flota), [1, 2, 3, 4, 1, 2, 3, 4, 1]); // se reparten parejo
+  await assert.rejects(rpc('br_aula_unirse', { p_codigo: P.codigo, p_apodo: 'ana' }), /apodo/);
+  await assert.rejects(rpc('br_unirse', { p_codigo: al.Ana.codigo, p_apodo: 'Zoe', p_flota: null, p_lado: null }), /No hay ninguna sala/);
+  await assert.rejects(rpc('br_aula_estado', { p_codigo: P.codigo, p_token: al.Ana.token }), /No encontré esa clase/);
+  let ea = await rpc('br_estado', { p_codigo: al.Ana.codigo, p_token: al.Ana.token });
+  assert.equal(ea.estado, 'esperando'); assert.equal(ea.aula.flota, 1); assert.equal(ea.aula.flota_rival, 2);
+  // el profesor empieza con flotas al azar
+  const flotas = [31, 32, 33, 34].map(k => limpia(G.colocarFlota(6, rngSeed(k))));
+  await assert.rejects(rpc('br_aula_empezar', { p_codigo: P.codigo, p_token: P.token, p_flotas: flotas.slice(0, 3) }), /Faltan/);
+  await rpc('br_aula_empezar', { p_codigo: P.codigo, p_token: P.token, p_flotas: flotas });
+  let E = await rpc('br_aula_estado', { p_codigo: P.codigo, p_token: P.token });
+  assert.equal(E.estado, 'jugando'); assert.equal(E.partidas.length, 2); assert.ok(E.restante > 700);
+  assert.equal(E.partidas[0].capitan, 'Ana'); assert.equal(E.partidas[1].capitan, 'Caro');
+  assert.deepEqual(E.partidas[0].lados[0].barcos, []); // el proyector no muestra barcos sin hundir
+  assert.equal(E.partidas[0].lados[1].nombre, 'Flota 2');
+  // Iris (flota 1) propone; una mal escrita va al reporte
+  ea = await rpc('br_estado', { p_codigo: al.Ana.codigo, p_token: al.Ana.token });
+  assert.equal(ea.soy_capitan, true); assert.equal(ea.segundos_turno, 60);
+  await rpc('br_intento', { p_codigo: al.Iris.codigo, p_token: al.Iris.token, p_texto: 'y = 2x +', p_forma: 'libre', p_error: 'Falta un número.' });
+  await rpc('br_proponer', { p_codigo: al.Iris.codigo, p_token: al.Iris.token, p_lineas: [G.conPendiente(G.fr(1), G.fr(0))], p_texto: null, p_forma: 'mx' });
+  E = await rpc('br_aula_estado', { p_codigo: P.codigo, p_token: P.token });
+  assert.equal(E.partidas[0].propuestas[0].apodo, 'Iris');
+  await rpc('br_aula_destacar', { p_codigo: P.codigo, p_token: P.token, p_par: 0, p_puesto: E.partidas[0].propuestas[0].puesto });
+  E = await rpc('br_aula_estado', { p_codigo: P.codigo, p_token: P.token });
+  assert.equal(E.destacada.apodo, 'Iris'); assert.equal(E.destacada.flota, 1);
+  // pausa: nadie dispara
+  await rpc('br_aula_pausa', { p_codigo: P.codigo, p_token: P.token, p_pausar: true });
+  await assert.rejects(rpc('br_disparar', { p_codigo: al.Ana.codigo, p_token: al.Ana.token, p_lineas: [G.vertical(0)], p_prediccion: null, p_texto: null, p_forma: 'x', p_de: null }), /pausó/);
+  ea = await rpc('br_estado', { p_codigo: al.Ana.codigo, p_token: al.Ana.token });
+  assert.equal(ea.estado, 'pausa'); assert.equal(ea.aula.estado, 'pausa');
+  await rpc('br_aula_pausa', { p_codigo: P.codigo, p_token: P.token, p_pausar: false });
+  // Ana dispara la propuesta de Iris
+  await rpc('br_disparar', { p_codigo: al.Ana.codigo, p_token: al.Ana.token, p_lineas: E.partidas[0].propuestas[0].lineas, p_prediccion: null, p_texto: null, p_forma: 'mx', p_de: al.Iris.puesto });
+  // flota 2: el capitán es Beto; el profesor lo salta y queda Fito
+  let eb = await rpc('br_estado', { p_codigo: al.Beto.codigo, p_token: al.Beto.token });
+  assert.equal(eb.soy_capitan, true);
+  await rpc('br_aula_saltar', { p_codigo: P.codigo, p_token: P.token, p_par: 0 });
+  eb = await rpc('br_estado', { p_codigo: al.Beto.codigo, p_token: al.Beto.token });
+  assert.equal(eb.soy_capitan, false);
+  const ef = await rpc('br_estado', { p_codigo: al.Fito.codigo, p_token: al.Fito.token });
+  assert.equal(ef.soy_capitan, true);
+  await rpc('br_pasar', { p_codigo: al.Fito.codigo, p_token: al.Fito.token });
+  // segundo turno de la flota 1: capitán Eva (puesto 2), luego Iris, luego otra vez Ana
+  ea = await rpc('br_estado', { p_codigo: al.Eva.codigo, p_token: al.Eva.token });
+  assert.equal(ea.soy_capitan, true);
+  // alguien que llega tarde entra a la flota con menos gente
+  const tarde = await rpc('br_aula_unirse', { p_codigo: P.codigo, p_apodo: 'Juli' });
+  assert.equal(tarde.flota, 2);
+  // se acaba el tiempo: gana quien tocó más; la otra partida empata
+  await db.query("update br_aulas set fin_en = now() - interval '1 second' where codigo = $1", [P.codigo]);
+  E = await rpc('br_aula_estado', { p_codigo: P.codigo, p_token: P.token });
+  assert.equal(E.estado, 'fin');
+  const t1 = E.partidas[0].lados[0].tocados, t2 = E.partidas[0].lados[1].tocados;
+  assert.equal(E.partidas[0].ganador, t1 > t2 ? 1 : t2 > t1 ? 2 : 0);
+  assert.equal(E.partidas[1].ganador, 0);
+  assert.ok(E.partidas[0].lados[0].barcos.length === 4); // al final se ven las flotas
+  const ec = await rpc('br_estado', { p_codigo: al.Caro.codigo, p_token: al.Caro.token });
+  assert.equal(ec.ganador, 'empate');
+  await assert.rejects(rpc('br_aula_unirse', { p_codigo: P.codigo, p_apodo: 'Kiko' }), /terminó/);
+  // reporte
+  const R = await rpc('br_aula_reporte', { p_codigo: P.codigo, p_token: P.token });
+  assert.equal(R.alumnos.length, 10);
+  const deIris = R.registro.filter(r => r.apodo === 'Iris');
+  assert.deepEqual(deIris.map(r => [r.tipo, r.valida, r.forma]), [['intento', false, 'libre'], ['propuesta', true, 'mx']]);
+  assert.equal(deIris[0].error, 'Falta un número.');
+  assert.equal(deIris[1].texto, 'y = x');
+  const disp = R.registro.find(r => r.tipo === 'disparo');
+  assert.equal(disp.apodo, 'Ana'); assert.equal(disp.de, 'Iris'); assert.equal(typeof disp.tocados, 'number');
+  assert.ok(Object.keys(R.registro[0]).every(k => ['apodo', 'flota', 'tipo', 'forma', 'texto', 'valida', 'error', 'de', 'tocados', 'creado'].includes(k)));
+  // borrar la clase borra todo
+  await rpc('br_aula_borrar', { p_codigo: P.codigo, p_token: P.token });
+  await assert.rejects(rpc('br_info_sala', { p_codigo: P.codigo }), /No hay ninguna sala/);
+  assert.equal((await db.query('select count(*)::int n from br_registro where aula = $1', [P.codigo])).rows[0].n, 0);
+  assert.equal((await db.query('select count(*)::int n from br_salas where aula = $1', [P.codigo])).rows[0].n, 0);
+});
+
 test.after(() => db.end());
