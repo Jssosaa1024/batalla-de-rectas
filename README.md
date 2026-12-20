@@ -23,6 +23,7 @@ un barco recibe un informe del espía: dos ecuaciones que se cruzan en un barco 
 - `index.html`, `main.js`: la página del juego.
 - `logic.js`: las reglas (rectas con fracciones exactas, energía, flota, submarino, ráfaga paralela).
 - `ai.js`: la máquina rival, con tres niveles.
+- `sonidos/`: los efectos de sonido (MP3).
 - `config.js`: los datos de tu proyecto de Supabase para el modo en línea. Vacío = solo contra la máquina.
 - `supabase/esquema.sql`: tablas y funciones del modo en línea (1 contra 1, equipos y modo aula).
 - `pruebas/`: pruebas automáticas.
@@ -83,6 +84,14 @@ Necesita estar en un sitio propio (por ejemplo GitHub Pages) y conectado a un pr
 - **Datos de los estudiantes:** solo se guarda el apodo que cada uno escribe y lo que juega. No se pide correo,
   nombre completo ni cuenta. La clase se borra sola en un día, y *Borrar la clase* la borra en el momento con su
   registro.
+
+## Sonido
+
+- Diez efectos cortos en `sonidos/` (disparo, agua, tocado, hundido, eco, sonar, torpedo, tu turno, victoria y
+  derrota), hechos con ElevenLabs y guardados como archivos MP3. La página no lleva ninguna clave.
+- El botón *Sonido: sí / no* de arriba los silencia; la elección queda guardada en ese navegador.
+- En el modo aula también suenan en la pantalla del profesor cuando una flota dispara.
+- Si falta un archivo, el juego sigue en silencio.
 
 ## Cómo se protegen las flotas
 

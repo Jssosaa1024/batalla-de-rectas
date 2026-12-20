@@ -34,6 +34,48 @@ const guardarSala = () => { try { sala ? localStorage.setItem('batalla-rectas-sa
 if (EN_LINEA) { try { sala = JSON.parse(localStorage.getItem('batalla-rectas-sala') || 'null'); } catch {} }
 const guardarClase = () => { try { clase ? localStorage.setItem('batalla-rectas-clase', JSON.stringify(clase)) : localStorage.removeItem('batalla-rectas-clase'); } catch {} };
 if (EN_LINEA) { try { clase = JSON.parse(localStorage.getItem('batalla-rectas-clase') || 'null'); } catch {} }
+// ---------- sonido ----------
+// Efectos cortos en sonidos/*.mp3 (hechos con ElevenLabs y guardados como archivos: la página no lleva ninguna clave).
+// Si un archivo falta, el juego sigue en silencio.
+let sonidoOn = true;
+try { sonidoOn = localStorage.getItem('batalla-rectas-sonido') !== 'no'; } catch {}
+const audios = {};
+function sonido(nombre, retraso = 0) {
+  if (!sonidoOn || typeof Audio === 'undefined') return;
+  const tocar = () => {
+    if (!sonidoOn) return;
+    try {
+      audios[nombre] ||= new Audio(`sonidos/${nombre}.mp3`);
+      const a = audios[nombre].cloneNode();
+      a.volume = 0.6;
+      const p = a.play();
+      if (p && p.catch) p.catch(() => {});
+    } catch {}
+  };
+  retraso ? setTimeout(tocar, retraso) : tocar();
+}
+// Un disparo suena en dos tiempos: la salida (recta o torpedo) y el resultado.
+function sonidoDisparo(res) {
+  if (!res || !res.puntos) return;
+  sonido(res.tipo === 'torpedo' ? 'torpedo' : 'disparo');
+  const pts = res.puntos;
+  const fin = res.hundidos?.length ? 'hundido' : pts.some(p => p.res === 'tocado') ? 'tocado' : pts.some(p => p.res === 'eco') ? 'eco' : 'agua';
+  sonido(fin, 450);
+}
+function pintarSonido() {
+  const b = document.getElementById('silencio');
+  if (!b) return;
+  b.textContent = sonidoOn ? 'Sonido: sí' : 'Sonido: no';
+  b.setAttribute('aria-pressed', String(!sonidoOn));
+}
+document.getElementById('silencio')?.addEventListener('click', () => {
+  sonidoOn = !sonidoOn;
+  try { localStorage.setItem('batalla-rectas-sonido', sonidoOn ? 'si' : 'no'); } catch {}
+  pintarSonido();
+  if (sonidoOn) sonido('turno');
+});
+pintarSonido();
+
 const reloj = seg => `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`;
 const enLineaAhora = () => S?.modo === 'linea';
 const nombreRival = () => enLineaAhora() ? (S.rivalNombre || 'Tu rival') : 'La máquina';
@@ -491,12 +533,13 @@ async function refrescar(forzar) {
         // jugada de un compañero de equipo
         if (ev.datos?.por && ev.datos.por !== E.apodo) {
           msgs.jugador = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival', E.apodo, E.tam);
-          if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.radar = { ...ev.datos, lado: 'jugador' };
+          if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.radar = { ...ev.datos, tipo: ev.tipo, lado: 'jugador' };
         }
         continue;
       }
       msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival', E.apodo, E.tam);
-      if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
+      if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.mia = { ...ev.datos, tipo: ev.tipo, lado: 'maquina' };
+      if (ev.tipo === 'sonar') sonido('sonar');
     }
     if (S.aula && antes.fase !== S.fase && S.fase === 'pausa') msgs.jugador = 'El profesor pausó la partida.';
     else if (S.aula && antes.fase === 'pausa' && S.fase === 'jugando') msgs.jugador = S.turno === 'jugador' ? textoCapitan() : 'La partida sigue.';
@@ -507,6 +550,7 @@ async function refrescar(forzar) {
   else if (S.fase === 'esperando') msgs.jugador = S.tam > 1 ? 'Comparte el código de la sala. La partida empieza cuando estén todos.' : 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
   else if (S.tam > 1 && S.fase === 'jugando') msgs.jugador = S.turno === 'jugador' ? textoCapitan() : `Ahora juega ${S.rivalNombre}.`;
   else if (S.fase === 'jugando' && E.eventos.length === 0) msgs.jugador = S.turno === 'jugador' ? 'Empiezas tú: escribe tu primera recta.' : `Entraste a la sala de ${S.rivalNombre}. Empieza ${S.rivalNombre}.`;
+  if (antes && S.fase === 'jugando' && S.turno === 'jugador' && (antes.turno !== 'jugador' || antes.fase !== 'jugando')) sonido('turno', 900);
   ultimoEvento = ultimoId; versionVista = E.version;
   renderJuego(!antes || forzar);
   relojLinea(E);
@@ -629,6 +673,7 @@ function actualizar() {
     preview: (r?.lineas?.length && !r.error && !ui.torpedo && (R.ayuda === 'recta' || R.ayuda === 'puntos')) ? { lineas: r.lineas, puntos: p.puntos, verRecta: R.ayuda === 'recta' } : null,
     sel,
   });
+  sonidoDisparo(nuevos.radar);
   nuevos.radar = null;
 }
 
@@ -675,6 +720,7 @@ function renderJuego(completo) {
   $('listaRival').innerHTML = G.FLOTA.map(f => item({ id: f.id, golpes: [], hundido: M.flota.some(b => b.id === f.id && b.hundido) }, false)).join('');
   $('listaMia').innerHTML = L.flota.map(b => item(b, true)).join('');
   dibujar($('miflota'), { N: S.N, marcas: L.marcas, barcos: L.flota, ultimo: S.ultimo.maquina || [], animar: nuevos.mia });
+  if (nuevos.mia && !nuevos.radar) sonidoDisparo(nuevos.mia); // si ambos llegan juntos, suena el mío
   nuevos.mia = null;
   $('log').innerHTML = S.log.slice().reverse().slice(0, 40).map(e => `<li class="${e.lado}">${esc(e.texto)}</li>`).join('');
   renderEquipo();
@@ -798,7 +844,7 @@ async function jugadorTorpedo(r) {
     try {
       const res = await rpc('br_torpedo', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas });
       msgs.jugador = explicar({ ...res, tipo: 'torpedo', lado: 'jugador' }); msgs.maquina = '';
-      nuevos.radar = { ...res, lado: 'jugador' };
+      nuevos.radar = { ...res, tipo: 'torpedo', lado: 'jugador' };
       ui.torpedo = false;
       await refrescar(true);
     } catch (e) { $('costo').textContent = e.message; }
@@ -826,12 +872,14 @@ async function jugadorSonar() {
     catch (e) { $('costo').textContent = e.message; ocupado = false; return; }
     ocupado = false;
     msgs.jugador = G.resumenSonar({ lado: 'jugador', linea: res.linea, cuenta: res.cuenta }) + ' Todavía puedes disparar en este turno.';
+    sonido('sonar');
     await refrescar(true);
     return;
   }
   try { res = G.sonar(S, r.lineas[0]); }
   catch (e) { $('costo').innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
   msgs.jugador = G.resumenSonar(res) + ' Todavía puedes disparar en este turno.';
+  sonido('sonar');
   renderJuego(false);
 }
 
@@ -910,6 +958,7 @@ function relojLinea(E) {
 function fin() {
   pararReloj();
   const gano = S.ganador === 'jugador';
+  if (!S.empate) sonido(gano ? 'victoria' : 'derrota', 1200);
   const rival = nombreRival();
   const porTiempo = S.aula && S.lados.jugador.tocados < 12 && S.lados.maquina.tocados < 12;
   $('finTit').textContent = porTiempo
@@ -1046,6 +1095,12 @@ async function refrescarClase(forzar) {
   for (const P of E.partidas) if (P.segundos != null) aFinTurno[P.par] = ahora + P.segundos * 1000;
   const antes = A;
   A = E;
+  if (antes) for (const P of E.partidas) {
+    const viejo = antes.partidas.find(q => q.par === P.par)?.eventos?.at(-1)?.id || 0;
+    const nuevo = (P.eventos || []).filter(ev => ev.id > viejo && (ev.tipo === 'disparo' || ev.tipo === 'torpedo')).at(-1);
+    if (nuevo) sonidoDisparo({ ...nuevo.datos, tipo: nuevo.tipo });
+  }
+  if (antes && antes.estado !== 'fin' && E.estado === 'fin') sonido('victoria', 600);
   if (!forzar && antes && E.version === aVersion) return;
   aVersion = E.version;
   renderClase();

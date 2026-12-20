@@ -91,6 +91,8 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 .destacada .dosRadares{grid-template-columns:minmax(0,520px)}
 .flotasLista{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(200px,1fr))}
 .tabla{width:100%;border-collapse:collapse;font-size:16px}.tabla th,.tabla td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+.silencio{position:absolute;top:12px;right:12px;min-height:36px;padding:2px 12px;font-size:16px}
+header .in{position:relative}
 .juego{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:900px){.juego{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}}
 .estado{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 14px;margin-bottom:8px}
@@ -144,6 +146,7 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 <header><div class="in">
   <h1>Batalla de <span>Rectas</span></h1>
   <p>Prototipo · contra la máquina, 1 contra 1, por equipos o con toda la clase · rangos 1 a 5</p>
+  <button class="btn silencio" id="silencio" type="button" aria-pressed="false">Sonido: sí</button>
 </div></header>
 <main>
   <section id="prep" class="prep">
