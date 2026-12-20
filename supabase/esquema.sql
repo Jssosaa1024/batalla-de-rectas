@@ -9,10 +9,12 @@
 -- revela cuando un barco se hunde o cuando termina la partida.
 
 drop table if exists br_eventos, br_jugadores, br_salas cascade;
+drop function if exists br_disparar(text, uuid, jsonb);
+drop function if exists br_disparar(text, uuid, jsonb, int, text);
 
 create table br_salas (
   codigo      text primary key,
-  rango       int  not null check (rango between 1 and 3),
+  rango       int  not null check (rango between 1 and 5),
   reloj       boolean not null default true,
   estado      text not null default 'esperando' check (estado in ('esperando','jugando','fin')),
   turno       int check (turno in (1,2)),
@@ -36,6 +38,7 @@ create table br_jugadores (
   gasto    int not null default 0,
   tocados  int not null default 0,
   ultimo   jsonb,
+  informes jsonb not null default '[]',  -- informes del espía (rango 5): pares de rectas que se cruzan en un barco del rival
   primary key (codigo, lado),
   unique (token)
 );
@@ -65,7 +68,7 @@ create or replace function br_n(p_rango int) returns int language sql immutable 
   select case when p_rango = 1 then 4 else 6 end $$;
 
 create or replace function br_nombre_rango(p_rango int) returns text language sql immutable as $$
-  select (array['Grumete','Marinero','Contramaestre'])[p_rango] $$;
+  select (array['Grumete','Marinero','Contramaestre','Capitán','Almirante'])[p_rango] $$;
 
 create or replace function br_gcd(a int, b int) returns int language plpgsql immutable as $$
 declare t int;
@@ -85,7 +88,7 @@ end $$;
 
 -- Revisa una recta y la devuelve con las fracciones simplificadas.
 create or replace function br_normalizar_recta(l jsonb, p_rango int) returns jsonb language plpgsql immutable as $$
-declare a int; mn int; md int; bn int; bd int; g int;
+declare a int; mn int; md int; bn int; bd int; g int; lim int;
 begin
   if l is null or jsonb_typeof(l) <> 'object' then raise exception 'Recta inválida.'; end if;
   if l->'v' = 'true'::jsonb then
@@ -94,7 +97,7 @@ begin
   end if;
   mn := br_entero(l->'m'->'n', 'm'); md := br_entero(l->'m'->'d', 'el denominador de m');
   bn := br_entero(l->'b'->'n', 'b'); bd := br_entero(l->'b'->'d', 'el denominador de b');
-  if md < 1 or md > 6 or bd < 1 or bd > 6 then raise exception 'Los denominadores van hasta 6.'; end if;
+  if md < 1 or bd < 1 then raise exception 'Los denominadores tienen que ser positivos.'; end if;
   g := br_gcd(mn, md); mn := mn / g; md := md / g;
   g := br_gcd(bn, bd); bn := bn / g; bd := bd / g;
   if mn = 0 then md := 1; end if;
@@ -107,6 +110,9 @@ begin
   if p_rango < 3 and (md <> 1 or bd <> 1) then
     raise exception 'En el rango %, m y b son números enteros.', br_nombre_rango(p_rango);
   end if;
+  lim := 6;
+  if p_rango >= 4 then lim := 100; end if;
+  if md > lim or bd > lim then raise exception 'Los denominadores van hasta %.', lim; end if;
   return jsonb_build_object('v', false, 'm', jsonb_build_object('n', mn, 'd', md), 'b', jsonb_build_object('n', bn, 'd', bd));
 end $$;
 
@@ -250,7 +256,7 @@ create or replace function br_crear_sala(p_apodo text, p_rango int, p_reloj bool
 language plpgsql security definer set search_path = public as $$
 declare c text; t uuid; fl jsonb;
 begin
-  if p_rango not between 1 and 3 then raise exception 'El rango va de 1 a 3.'; end if;
+  if p_rango not between 1 and 5 then raise exception 'El rango va de 1 a 5.'; end if;
   delete from br_salas where creada < now() - interval '1 day';
   fl := br_validar_flota(p_flota, br_n(p_rango));
   c := br_codigo_nuevo();
@@ -294,28 +300,123 @@ begin
     'segundos', case when s.estado = 'jugando' and s.reloj then greatest(0, 40 - floor(extract(epoch from now() - s.turno_desde))::int) end,
     'ganador', case when s.ganador is null then null when s.ganador = yo.lado then 'yo' else 'rival' end,
     'yo', jsonb_build_object('apodo', yo.apodo, 'flota', yo.flota, 'marcas', yo.marcas, 'energia', yo.energia,
-          'cartas', yo.cartas, 'disparos', yo.disparos, 'gasto', yo.gasto, 'tocados', yo.tocados, 'ultimo', yo.ultimo),
+          'cartas', yo.cartas, 'disparos', yo.disparos, 'gasto', yo.gasto, 'tocados', yo.tocados, 'ultimo', yo.ultimo,
+          'informes', yo.informes),
     'rival', case when ri.codigo is null then null else jsonb_build_object('apodo', ri.apodo, 'barcos', hund, 'marcas', ri.marcas,
           'energia', ri.energia, 'cartas', ri.cartas, 'disparos', ri.disparos, 'gasto', ri.gasto, 'tocados', ri.tocados, 'ultimo', ri.ultimo) end,
     'eventos', ev);
 end $$;
 
-create or replace function br_disparar(p_codigo text, p_token uuid, p_lineas jsonb) returns jsonb
-language plpgsql security definer set search_path = public as $$
+-- Informe del espía: dos rectas de pendiente entera que se cruzan en un punto de barco sin tocar de esa flota.
+create or replace function br_informe(fl jsonb) returns jsonb language plpgsql volatile as $$
+declare libres int[][] := '{}'; b jsonb; j int; k int; x int; y int; m1 int; m2 int; ms int[] := array[1,-1,2,-2,3,-3];
+begin
+  for b in select * from jsonb_array_elements(fl) loop
+    for j in 0..jsonb_array_length(b->'celdas') - 1 loop
+      if not (b->'golpes'->>j)::boolean then
+        libres := libres || array[[(b->'celdas'->j->>0)::int, (b->'celdas'->j->>1)::int]];
+      end if;
+    end loop;
+  end loop;
+  if coalesce(array_length(libres, 1), 0) = 0 then return null; end if;
+  k := 1 + floor(random() * array_length(libres, 1))::int;
+  x := libres[k][1]; y := libres[k][2];
+  m1 := ms[1 + floor(random() * 6)::int];
+  loop m2 := ms[1 + floor(random() * 6)::int]; exit when m2 <> m1; end loop;
+  return jsonb_build_object('lineas', jsonb_build_array(
+    jsonb_build_object('v', false, 'm', jsonb_build_object('n', m1, 'd', 1), 'b', jsonb_build_object('n', y - m1 * x, 'd', 1)),
+    jsonb_build_object('v', false, 'm', jsonb_build_object('n', m2, 'd', 1), 'b', jsonb_build_object('n', y - m2 * x, 'd', 1))));
+end $$;
+
+-- Pega en una lista de puntos [{x, y, incl}] de la flota rival y lleva las cuentas. Lo usan el disparo y el torpedo.
+create or replace function br_resolver(p_codigo text, p_lado int, p_puntos jsonb, p_costo int, p_tipo text,
+                                       p_lineas jsonb, p_cartas int, p_bono int, p_texto text) returns jsonb language plpgsql as $$
 declare
-  yo br_jugadores; ri br_jugadores; s br_salas; n int; lineas jsonb := '[]'; l jsonb; c int := 0;
-  p record; fl jsonb; v_marcas jsonb; i int; j int; b jsonb; res text; puntos jsonb := '[]';
-  hundidos jsonb := '[]'; ganadas int := 0; toc int := 0; gano boolean;
+  s br_salas; ri br_jugadores; yo br_jugadores; p jsonb; px int; py int; incl boolean;
+  fl jsonb; v_marcas jsonb; i int; j int; b jsonb; res text; puntos jsonb := '[]';
+  hundidos jsonb := '[]'; ganadas int := 0; toc int := 0; gano boolean; nuevos_inf jsonb := '[]'; inf jsonb; h int;
+begin
+  select * into s from br_salas where codigo = p_codigo;
+  select * into yo from br_jugadores where codigo = p_codigo and lado = p_lado;
+  select * into ri from br_jugadores where codigo = p_codigo and lado = 3 - p_lado;
+  fl := ri.flota; v_marcas := ri.marcas;
+  for p in select * from jsonb_array_elements(p_puntos) loop
+    px := (p->>'x')::int; py := (p->>'y')::int; incl := (p->>'incl')::boolean;
+    res := 'agua';
+    for i in 0..jsonb_array_length(fl) - 1 loop
+      b := fl->i;
+      for j in 0..jsonb_array_length(b->'celdas') - 1 loop
+        if (b->'celdas'->j->>0)::int = px and (b->'celdas'->j->>1)::int = py then
+          if (b->'golpes'->>j)::boolean then res := 'repetido';
+          elsif b->>'id' = 'submarino' and s.rango >= 2 and not incl then res := 'eco';
+          else
+            res := 'tocado'; toc := toc + 1;
+            fl := jsonb_set(fl, array[i::text, 'golpes', j::text], 'true');
+          end if;
+        end if;
+      end loop;
+    end loop;
+    if res <> 'repetido' then v_marcas := v_marcas || jsonb_build_object(px || ',' || py, res); end if;
+    puntos := puntos || jsonb_build_array(jsonb_build_object('x', px, 'y', py, 'res', res));
+  end loop;
+
+  for i in 0..jsonb_array_length(fl) - 1 loop
+    b := fl->i;
+    if not (b->>'hundido')::boolean and not exists (select 1 from jsonb_array_elements(b->'golpes') g where g = 'false'::jsonb) then
+      fl := jsonb_set(fl, array[i::text, 'hundido'], 'true');
+      for j in 0..jsonb_array_length(b->'celdas') - 1 loop
+        v_marcas := v_marcas || jsonb_build_object((b->'celdas'->j->>0) || ',' || (b->'celdas'->j->>1), 'hundido');
+      end loop;
+      hundidos := hundidos || to_jsonb(b->>'id');
+      if s.rango >= 3 then ganadas := ganadas + 1; end if;
+    end if;
+  end loop;
+
+  gano := not exists (select 1 from jsonb_array_elements(fl) bb where not (bb->>'hundido')::boolean);
+  -- rango 5: quien pierde un barco recibe un informe del espía sobre la flota del atacante
+  if s.rango = 5 and not gano then
+    for h in 1..jsonb_array_length(hundidos) loop
+      inf := br_informe(yo.flota);
+      if inf is not null then nuevos_inf := nuevos_inf || jsonb_build_array(inf); end if;
+    end loop;
+  end if;
+  update br_jugadores set flota = fl, marcas = v_marcas, informes = informes || nuevos_inf where codigo = p_codigo and lado = ri.lado;
+  update br_jugadores set energia = least(16, energia - p_costo + p_bono), disparos = disparos + 1, gasto = gasto + p_costo,
+         tocados = tocados + toc, cartas = cartas + ganadas - p_cartas, ultimo = p_lineas
+   where codigo = p_codigo and lado = p_lado;
+  insert into br_eventos (codigo, lado, tipo, datos)
+    values (p_codigo, p_lado, p_tipo, jsonb_build_object('lineas', p_lineas, 'costo', p_costo, 'puntos', puntos,
+            'hundidos', hundidos, 'bono', p_bono, 'texto', p_texto));
+  if gano then
+    update br_salas set estado = 'fin', ganador = p_lado, version = version + 1 where codigo = p_codigo;
+  elsif p_tipo = 'disparo' then
+    perform br_cambiar_turno(p_codigo);
+  else
+    update br_salas set version = version + 1 where codigo = p_codigo;
+  end if;
+  return jsonb_build_object('lineas', p_lineas, 'costo', p_costo, 'puntos', puntos, 'hundidos', hundidos, 'bono', p_bono, 'gano', gano);
+end $$;
+
+-- Revisa que sea tu turno y bloquea la sala. Devuelve la sala.
+create or replace function br_mi_turno(p_codigo text, p_token uuid) returns br_salas language plpgsql as $$
+declare yo br_jugadores; s br_salas;
 begin
   yo := br_yo(p_codigo, p_token);
   perform br_aplicar_tiempo(yo.codigo);
   select * into s from br_salas where codigo = yo.codigo for update;
   if s.estado <> 'jugando' then raise exception 'La partida no está en juego.'; end if;
   if s.turno <> yo.lado then raise exception 'No es tu turno.'; end if;
-  select * into yo from br_jugadores where codigo = s.codigo and lado = yo.lado for update;
-  select * into ri from br_jugadores where codigo = s.codigo and lado = 3 - yo.lado for update;
-  n := br_n(s.rango);
+  perform 1 from br_jugadores where codigo = s.codigo for update;
+  return s;
+end $$;
 
+create or replace function br_disparar(p_codigo text, p_token uuid, p_lineas jsonb, p_prediccion int default null, p_texto text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare s br_salas; yo br_jugadores; n int; lineas jsonb := '[]'; l jsonb; c int := 0; pts jsonb; bono int := 0; txt text;
+begin
+  s := br_mi_turno(p_codigo, p_token);
+  yo := br_yo(p_codigo, p_token);
+  n := br_n(s.rango);
   if jsonb_typeof(p_lineas) <> 'array' or jsonb_array_length(p_lineas) not in (1, 2) then raise exception 'Envía una o dos rectas.'; end if;
   for l in select * from jsonb_array_elements(p_lineas) loop
     l := br_normalizar_recta(l, s.rango);
@@ -328,56 +429,76 @@ begin
     if br_clave_pendiente(lineas->0) <> br_clave_pendiente(lineas->1) then raise exception 'Las dos rectas de la ráfaga tienen que tener la misma pendiente.'; end if;
     if lineas->0 = lineas->1 then raise exception 'Las dos rectas de la ráfaga tienen que ser distintas.'; end if;
   end if;
-  if c > yo.energia then raise exception 'Esa recta cuesta % y tienes % de energía.', c, yo.energia; end if;
-
-  fl := ri.flota; v_marcas := ri.marcas;
-  for p in
-    select q.x, q.y, bool_or(br_inclinada(e)) as incl
-      from jsonb_array_elements(lineas) e, lateral br_puntos(e, n) q group by q.x, q.y order by q.x, q.y
-  loop
-    res := 'agua';
-    for i in 0..jsonb_array_length(fl) - 1 loop
-      b := fl->i;
-      for j in 0..jsonb_array_length(b->'celdas') - 1 loop
-        if (b->'celdas'->j->>0)::int = p.x and (b->'celdas'->j->>1)::int = p.y then
-          if (b->'golpes'->>j)::boolean then res := 'repetido';
-          elsif b->>'id' = 'submarino' and s.rango >= 2 and not p.incl then res := 'eco';
-          else
-            res := 'tocado'; toc := toc + 1;
-            fl := jsonb_set(fl, array[i::text, 'golpes', j::text], 'true');
-          end if;
-        end if;
-      end loop;
-    end loop;
-    if res <> 'repetido' then v_marcas := v_marcas || jsonb_build_object(p.x || ',' || p.y, res); end if;
-    puntos := puntos || jsonb_build_array(jsonb_build_object('x', p.x, 'y', p.y, 'res', res));
-  end loop;
-
-  for i in 0..jsonb_array_length(fl) - 1 loop
-    b := fl->i;
-    if not (b->>'hundido')::boolean and not exists (select 1 from jsonb_array_elements(b->'golpes') g where g = 'false'::jsonb) then
-      fl := jsonb_set(fl, array[i::text, 'hundido'], 'true');
-      for j in 0..jsonb_array_length(b->'celdas') - 1 loop
-        v_marcas := v_marcas || jsonb_build_object((b->'celdas'->j->>0) || ',' || (b->'celdas'->j->>1), 'hundido');
-      end loop;
-      hundidos := hundidos || to_jsonb(b->>'id');
-      if s.rango = 3 then ganadas := ganadas + 1; end if;
-    end if;
-  end loop;
-
-  gano := not exists (select 1 from jsonb_array_elements(fl) bb where not (bb->>'hundido')::boolean);
-  update br_jugadores set flota = fl, marcas = v_marcas where codigo = s.codigo and lado = ri.lado;
-  update br_jugadores set energia = energia - c, disparos = disparos + 1, gasto = gasto + c, tocados = tocados + toc,
-         cartas = cartas + ganadas - case when jsonb_array_length(lineas) = 2 then 1 else 0 end, ultimo = lineas
-   where codigo = s.codigo and lado = yo.lado;
-  insert into br_eventos (codigo, lado, tipo, datos)
-    values (s.codigo, yo.lado, 'disparo', jsonb_build_object('lineas', lineas, 'costo', c, 'puntos', puntos, 'hundidos', hundidos));
-  if gano then
-    update br_salas set estado = 'fin', ganador = yo.lado, version = version + 1 where codigo = s.codigo;
-  else
-    perform br_cambiar_turno(s.codigo);
+  if c > yo.energia then
+    if s.rango = 5 then raise exception 'No te alcanza la energía para esa recta.'; end if;
+    raise exception 'Esa recta cuesta % y tienes % de energía.', c, yo.energia;
   end if;
-  return jsonb_build_object('lineas', lineas, 'costo', c, 'puntos', puntos, 'hundidos', hundidos, 'gano', gano);
+  if s.rango = 5 and p_prediccion = c then bono := 2; end if;
+  select coalesce(jsonb_agg(jsonb_build_object('x', q.x, 'y', q.y, 'incl', q.incl) order by q.x, q.y), '[]') into pts from (
+    select pp.x, pp.y, bool_or(br_inclinada(e)) as incl
+      from jsonb_array_elements(lineas) e, lateral br_puntos(e, n) pp group by pp.x, pp.y) q;
+  txt := nullif(left(regexp_replace(btrim(coalesce(p_texto, '')), '\s+', ' ', 'g'), 40), '');
+  return br_resolver(s.codigo, yo.lado, pts, c, 'disparo', lineas,
+                     case when jsonb_array_length(lineas) = 2 then 1 else 0 end, bono, txt);
+end $$;
+
+-- Torpedo de cruce (rango 5): pega solo donde se cruzan dos rectas inclinadas. No gasta el turno.
+create or replace function br_torpedo(p_codigo text, p_token uuid, p_lineas jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare s br_salas; yo br_jugadores; n int; l1 jsonb; l2 jsonb;
+        m1n bigint; m1d bigint; b1n bigint; b1d bigint; m2n bigint; m2d bigint; b2n bigint; b2d bigint;
+        xn bigint; xd bigint; x bigint; yn bigint; yd bigint; y bigint;
+begin
+  s := br_mi_turno(p_codigo, p_token);
+  yo := br_yo(p_codigo, p_token);
+  n := br_n(s.rango);
+  if s.rango < 5 then raise exception 'El torpedo de cruce se usa en el rango Almirante.'; end if;
+  if yo.cartas < 1 then raise exception 'No tienes cartas para el torpedo.'; end if;
+  if yo.energia < 2 then raise exception 'El torpedo cuesta 2 de energía.'; end if;
+  if jsonb_typeof(p_lineas) <> 'array' or jsonb_array_length(p_lineas) <> 2 then raise exception 'El torpedo necesita dos rectas.'; end if;
+  l1 := br_normalizar_recta(p_lineas->0, s.rango); l2 := br_normalizar_recta(p_lineas->1, s.rango);
+  if not br_inclinada(l1) or not br_inclinada(l2) then raise exception 'El torpedo de cruce necesita dos rectas inclinadas.'; end if;
+  m1n := (l1->'m'->>'n')::bigint; m1d := (l1->'m'->>'d')::bigint; b1n := (l1->'b'->>'n')::bigint; b1d := (l1->'b'->>'d')::bigint;
+  m2n := (l2->'m'->>'n')::bigint; m2d := (l2->'m'->>'d')::bigint; b2n := (l2->'b'->>'n')::bigint; b2d := (l2->'b'->>'d')::bigint;
+  -- x = (b2 − b1) / (m1 − m2)
+  xn := (b2n * b1d - b1n * b2d) * (m1d * m2d);
+  xd := (b1d * b2d) * (m1n * m2d - m2n * m1d);
+  if xd = 0 then raise exception 'Esas rectas son paralelas: no se cruzan.'; end if;
+  if xn % xd <> 0 then raise exception 'Las rectas no se cruzan en un punto entero.'; end if;
+  x := xn / xd;
+  yn := m1n * x * b1d + b1n * m1d; yd := m1d * b1d;
+  if yn % yd <> 0 then raise exception 'Las rectas no se cruzan en un punto entero.'; end if;
+  y := yn / yd;
+  if abs(x) > n or abs(y) > n then raise exception 'Las rectas se cruzan fuera del tablero.'; end if;
+  return br_resolver(s.codigo, yo.lado, jsonb_build_array(jsonb_build_object('x', x, 'y', y, 'incl', true)), 2, 'torpedo',
+                     jsonb_build_array(l1, l2), 1, 0, null);
+end $$;
+
+-- Sonar (rangos 4 y 5): cuenta los puntos de barco rival sin tocar que quedan por encima de la recta. No gasta el turno.
+create or replace function br_sonar(p_codigo text, p_token uuid, p_linea jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare s br_salas; yo br_jugadores; ri br_jugadores; l jsonb; b jsonb; j int; cuenta int := 0;
+        mn bigint; md bigint; bn bigint; bd bigint; x bigint; y bigint;
+begin
+  s := br_mi_turno(p_codigo, p_token);
+  yo := br_yo(p_codigo, p_token);
+  select * into ri from br_jugadores where codigo = s.codigo and lado = 3 - yo.lado;
+  if s.rango < 4 then raise exception 'El sonar se usa desde el rango Capitán.'; end if;
+  if yo.cartas < 1 then raise exception 'No tienes cartas para el sonar.'; end if;
+  if yo.energia < 3 then raise exception 'El sonar cuesta 3 de energía.'; end if;
+  if p_linea->'v' = 'true'::jsonb then raise exception 'El sonar necesita una recta que no sea vertical, para saber qué queda por encima.'; end if;
+  l := br_normalizar_recta(p_linea, s.rango);
+  mn := (l->'m'->>'n')::bigint; md := (l->'m'->>'d')::bigint; bn := (l->'b'->>'n')::bigint; bd := (l->'b'->>'d')::bigint;
+  for b in select * from jsonb_array_elements(ri.flota) loop
+    for j in 0..jsonb_array_length(b->'celdas') - 1 loop
+      x := (b->'celdas'->j->>0)::bigint; y := (b->'celdas'->j->>1)::bigint;
+      if not (b->'golpes'->>j)::boolean and y * md * bd > mn * x * bd + bn * md then cuenta := cuenta + 1; end if;
+    end loop;
+  end loop;
+  update br_jugadores set cartas = cartas - 1, energia = energia - 3, gasto = gasto + 3 where codigo = s.codigo and lado = yo.lado;
+  insert into br_eventos (codigo, lado, tipo, datos) values (s.codigo, yo.lado, 'sonar', jsonb_build_object('linea', l, 'cuenta', cuenta));
+  update br_salas set version = version + 1 where codigo = s.codigo;
+  return jsonb_build_object('linea', l, 'cuenta', cuenta);
 end $$;
 
 create or replace function br_pasar(p_codigo text, p_token uuid) returns jsonb
@@ -393,7 +514,7 @@ begin
   return '{}'::jsonb;
 end $$;
 
--- Solo las seis funciones br_ de arriba quedan abiertas al navegador. Las demás funciones br_ quedan
+-- Solo ocho funciones br_ quedan abiertas al navegador (info_sala, crear_sala, unirse, estado, disparar, torpedo, sonar, pasar). Las demás funciones br_ quedan
 -- cerradas. No toca ninguna otra función de tu proyecto.
 do $$
 declare f record;
@@ -407,6 +528,7 @@ begin
   end loop;
   if exists (select 1 from pg_roles where rolname = 'anon') then
     execute 'grant execute on function br_info_sala(text), br_crear_sala(text, int, boolean, jsonb), br_unirse(text, text, jsonb),
-             br_estado(text, uuid), br_disparar(text, uuid, jsonb), br_pasar(text, uuid) to anon, authenticated';
+             br_estado(text, uuid), br_disparar(text, uuid, jsonb, int, text), br_torpedo(text, uuid, jsonb),
+             br_sonar(text, uuid, jsonb), br_pasar(text, uuid) to anon, authenticated';
   end if;
 end $$;

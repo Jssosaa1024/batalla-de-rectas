@@ -3,6 +3,21 @@
 Batalla naval en el plano cartesiano: escondes tu flota en puntos enteros y disparas rectas.
 Cada recta cuesta tanta energía como puntos enteros del tablero toque.
 
+## Rangos
+
+| Rango | Rectas | Ayuda | Cartas |
+|---|---|---|---|
+| 1. Grumete | x = a, y = b (tablero de −4 a 4) | se dibuja la recta | ninguna |
+| 2. Marinero | y = mx + b con enteros | se dibuja la recta | ninguna |
+| 3. Contramaestre | m y b fraccionarios (hasta sextos) | solo los puntos | ráfaga paralela |
+| 4. Capitán | además, por dos puntos y escritura libre (2x + 3y = 6, y − 1 = 2(x − 3)) | solo el costo | ráfaga, sonar |
+| 5. Almirante | todo lo anterior | ninguna; +2 de energía si predices el costo | ráfaga, sonar, torpedo de cruce; informe del espía |
+
+Cada carta se gana hundiendo un barco rival. El sonar (3 de energía) cuenta los puntos de barco sin tocar
+que quedan por encima de una recta. El torpedo de cruce (2 de energía) pega solo donde se cruzan dos
+rectas inclinadas, si es un punto entero. Ninguno de los dos gasta el turno. En el rango 5, quien pierde
+un barco recibe un informe del espía: dos ecuaciones que se cruzan en un barco del rival.
+
 ## Archivos
 
 - `index.html`, `main.js`: la página del juego.
@@ -20,7 +35,8 @@ Necesita estar en un sitio propio (por ejemplo GitHub Pages) y conectado a un pr
 1. **Proyecto de Supabase.** Entra a supabase.com y crea un proyecto gratis. También sirve uno que ya
    tengas: el script solo crea tablas y funciones que empiezan con `br_` y no toca nada más.
 2. **Base de datos.** En el proyecto abre **SQL Editor**, crea una consulta nueva, pega todo
-   `supabase/esquema.sql` y pulsa **Run**.
+   `supabase/esquema.sql` y pulsa **Run**. Cada vez que cambie `esquema.sql` hay que correrlo otra vez
+   (borra las salas abiertas).
 3. **Claves.** En **Project Settings > API Keys** copia la clave pública (la *publishable*, que empieza
    con `sb_publishable_`, o la *anon*). En **Project Settings > Data API** copia la **Project URL**.
    Pega las dos en `config.js`. La clave secreta (*secret* o *service_role*) nunca va en `config.js`.
@@ -34,8 +50,8 @@ Necesita estar en un sitio propio (por ejemplo GitHub Pages) y conectado a un pr
 ## Cómo se protegen las flotas
 
 Las tablas tienen RLS activado y ninguna política, así que el navegador no puede leerlas. El navegador
-solo llama a seis funciones (`br_info_sala`, `br_crear_sala`, `br_unirse`, `br_estado`, `br_disparar`,
-`br_pasar`). El servidor revisa el turno, la energía y la recta, resuelve el disparo y devuelve tocado,
+solo llama a ocho funciones (`br_info_sala`, `br_crear_sala`, `br_unirse`, `br_estado`, `br_disparar`,
+`br_torpedo`, `br_sonar`, `br_pasar`). El servidor revisa el turno, la energía y la recta, resuelve el disparo y devuelve tocado,
 agua o eco. La flota rival solo se ve cuando un barco se hunde o cuando termina la partida.
 Cada jugador entra con un apodo, sin correo ni cuenta. Las salas se borran solas después de un día.
 

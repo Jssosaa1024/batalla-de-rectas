@@ -1,7 +1,7 @@
 // La máquina rival. Solo ve lo que vería un jugador: las marcas de sus propios disparos
 // sobre tu tablero y los barcos que ya hundió. Nunca lee tu flota.
 import { RANGOS, FLOTA, dirs, fr, conPendiente, vertical, horizontal, puntosDe, clave, clavePendiente,
-         esInclinada, especDe, k } from './logic.js';
+         esInclinada, especDe, k, cruce, PODERES } from './logic.js';
 
 export const NIVELES = {
   facil: { nombre: 'Fácil' },
@@ -59,7 +59,13 @@ export function conocimiento(S, lado = 'maquina') {
   }
   const hundidos = def.flota.filter(b => b.hundido).map(b => b.id); // el rival anuncia qué barco se hundió
   const restantes = FLOTA.filter(f => !hundidos.includes(f.id));
-  return { N, W, estado, restantes, subRegla: RANGOS[S.rango].subRegla };
+  // informes del espía que recibió este lado: su cruce es un punto de barco rival
+  const objetivos = [];
+  for (const inf of S.lados[lado].informes || []) {
+    const p = cruce(inf.lineas[0], inf.lineas[1], N);
+    if (!p.error) objetivos.push((p.y + N) * W + (p.x + N));
+  }
+  return { N, W, estado, restantes, objetivos, subRegla: RANGOS[S.rango].subRegla };
 }
 
 function vecinos(i, N, W) {
@@ -158,13 +164,31 @@ export function decidir(S, rng = Math.random, lado = 'maquina') {
   const con = conocimiento(S, lado);
   const nivel = S.nivelDe?.[lado] || S.nivel;
   const prob = nivel === 'dificil' ? densidadFina(con) : densidadSimple(con);
+  for (const i of con.objetivos) if (con.estado[i] === 'u') prob[i] = 0.95;
+  const R = RANGOS[S.rango];
+
+  // torpedo de cruce (rango 5): no gasta el turno, así que se usa antes del disparo si hay un punto muy probable
+  if (R.poderes.includes('torpedo') && L.cartas > 0 && L.energia >= PODERES.torpedo.costo + 4 && nivel !== 'facil') {
+    let mejor = -1, valor = 0;
+    prob.forEach((v, i) => { if (con.estado[i] === 'u' && v > valor) { valor = v; mejor = i; } });
+    if (mejor >= 0 && valor >= 0.4) {
+      const x = (mejor % con.W) - con.N, y = Math.floor(mejor / con.W) - con.N;
+      return { torpedo: [conPendiente(fr(1), fr(y - x)), conPendiente(fr(-1), fr(y + x))] };
+    }
+  }
+  const conPrediccion = d => {
+    if (!R.bono || !d.lineas) return d;
+    const c = Math.max(...d.lineas.map(l => puntosDe(l, con.N).length));
+    const acierta = nivel === 'dificil' || rng() < (nivel === 'normal' ? 0.7 : 0.4);
+    return { ...d, prediccion: acierta ? c : c + 1 };
+  };
   const asequibles = C.lista.filter(c => c.costo <= L.energia);
   if (!asequibles.length) return { pasar: true };
 
   if (nivel === 'facil' && rng() < 0.55) {
     const baratas = asequibles.filter(c => c.costo <= 9 && valorLinea(c, prob, con) > 0);
     const pool = baratas.length ? baratas : asequibles;
-    return { lineas: [pool[Math.floor(rng() * pool.length)].linea] };
+    return conPrediccion({ lineas: [pool[Math.floor(rng() * pool.length)].linea] });
   }
 
   const puntuar = c => valorLinea(c, prob, con) - LAMBDA * costoEfectivo(c.costo, L.energia);
@@ -173,7 +197,7 @@ export function decidir(S, rng = Math.random, lado = 'maquina') {
   const mejor = mejores[0];
 
   // ráfaga paralela (rango 3)
-  if (L.cartas > 0 && RANGOS[S.rango].cartas && nivel !== 'facil') {
+  if (L.cartas > 0 && R.poderes.includes('rafaga') && nivel !== 'facil') {
     let par = null;
     for (const { c } of mejores.slice(0, 40)) {
       for (const d of C.porPend.get(c.pend) || []) {
@@ -184,8 +208,8 @@ export function decidir(S, rng = Math.random, lado = 'maquina') {
         if (!par || s > par.s) par = { s, lineas: [c.linea, d.linea] };
       }
     }
-    if (par && par.s > mejor.s + 0.15) return { lineas: par.lineas };
+    if (par && par.s > mejor.s + 0.15) return conPrediccion({ lineas: par.lineas });
   }
   if (valorLinea(mejor.c, prob, con) <= 0) return { pasar: true };
-  return { lineas: [mejor.c.linea] };
+  return conPrediccion({ lineas: [mejor.c.linea] });
 }

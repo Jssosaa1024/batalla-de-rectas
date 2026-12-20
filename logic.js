@@ -1,17 +1,32 @@
 // Batalla de Rectas: reglas del juego, sin nada de pantalla.
 // Todas las cuentas usan fracciones exactas (numerador y denominador enteros).
 
+// ayuda: 'recta' (se dibuja la recta), 'puntos' (solo los puntos que tocaría), 'costo' (solo el costo), 'nada'.
+// poderes: cartas que se pueden usar en ese rango. Toda carta se gana igual: hundiendo un barco rival.
 export const RANGOS = {
-  1: { nombre: 'Grumete', N: 4, formas: ['x', 'y'], fracciones: false, verRecta: true, cartas: false, subRegla: false,
+  1: { nombre: 'Grumete', N: 4, formas: ['x', 'y'], fracciones: false, ayuda: 'recta', cartas: false, subRegla: false, poderes: [],
        resumen: 'Rectas x = a y y = b. Tablero de −4 a 4. La recta se dibuja mientras la escribes.' },
-  2: { nombre: 'Marinero', N: 6, formas: ['x', 'y', 'mx'], fracciones: false, verRecta: true, cartas: false, subRegla: true,
+  2: { nombre: 'Marinero', N: 6, formas: ['x', 'y', 'mx'], fracciones: false, ayuda: 'recta', cartas: false, subRegla: true, poderes: [],
        resumen: 'Suma y = mx + b con m y b enteros. Tablero de −6 a 6. La recta se dibuja mientras la escribes.' },
-  3: { nombre: 'Contramaestre', N: 6, formas: ['x', 'y', 'mx'], fracciones: true, verRecta: false, cartas: true, subRegla: true,
+  3: { nombre: 'Contramaestre', N: 6, formas: ['x', 'y', 'mx'], fracciones: true, ayuda: 'puntos', cartas: true, subRegla: true, poderes: ['rafaga'],
        resumen: 'm y b pueden ser fracciones (denominador hasta 6). Solo ves los puntos que tocaría, no la recta. Al hundir un barco ganas una ráfaga paralela.' },
+  4: { nombre: 'Capitán', N: 6, formas: ['x', 'y', 'mx', 'dos', 'libre'], fracciones: true, ayuda: 'costo', cartas: true, subRegla: true, poderes: ['rafaga', 'sonar'],
+       resumen: 'Suma la recta por dos puntos y la escritura libre, como 2x + 3y = 6 o y − 1 = 2(x − 3). Solo ves el costo. Carta nueva: sonar.' },
+  5: { nombre: 'Almirante', N: 6, formas: ['x', 'y', 'mx', 'dos', 'libre'], fracciones: true, ayuda: 'nada', cartas: true, subRegla: true,
+       poderes: ['rafaga', 'sonar', 'torpedo'], informes: true, bono: true,
+       resumen: 'Todo lo anterior y sin ayudas. Si predices el costo, ganas 2 de energía. Cartas nuevas: torpedo de cruce e informe del espía.' },
 };
+export const RANGO_MAX = 5;
+export const PODERES = {
+  rafaga: { nombre: 'Ráfaga paralela', costo: null },
+  sonar: { nombre: 'Sonar', costo: 3 },
+  torpedo: { nombre: 'Torpedo de cruce', costo: 2 },
+};
+export const BONO_PREDICCION = 2;
 
 export const ENERGIA = { porTurno: 8, max: 16, inicial: 8 }; // el primer turno arranca con 8 + 8 = 16
-export const LIMITES = { m: 20, b: 200, den: 6 };
+export const LIMITES = { m: 20, b: 200, den: 6, denLibre: 100 };
+export const limiteDen = rango => rango >= 4 ? LIMITES.denLibre : LIMITES.den;
 
 export const FLOTA = [
   { id: 'portaaviones', nombre: 'Portaaviones', largo: 4 },
@@ -95,7 +110,7 @@ export function validar(l, rango) {
     if (Math.abs(valor(b)) > LIMITES.b) return `El intercepto va de −${LIMITES.b} a ${LIMITES.b}.`;
     if (!R.formas.includes('mx') && m.n !== 0) return `En el rango ${R.nombre} solo se disparan rectas x = a o y = b.`;
     if (!R.fracciones && (m.d !== 1 || b.d !== 1)) return `En el rango ${R.nombre}, m y b son números enteros.`;
-    if (m.d > LIMITES.den || b.d > LIMITES.den) return `Los denominadores van hasta ${LIMITES.den}.`;
+    if (m.d > limiteDen(rango) || b.d > limiteDen(rango)) return `Los denominadores van hasta ${limiteDen(rango)}.`;
   }
   if (costo(l, R.N) === 0) return 'Esa recta no toca ningún punto entero del tablero, así que no se puede disparar.';
   return null;
@@ -142,7 +157,7 @@ export const k = (x, y) => `${x},${y}`;
 
 // ---------- partida ----------
 export function crearLado(N, rng) {
-  return { flota: colocarFlota(N, rng), energia: ENERGIA.inicial, cartas: 0, marcas: {}, disparos: 0, gasto: 0, tocados: 0 };
+  return { flota: colocarFlota(N, rng), energia: ENERGIA.inicial, cartas: 0, marcas: {}, disparos: 0, gasto: 0, tocados: 0, informes: [] };
 }
 
 export function crearPartida({ rango = 1, nivel = 'normal', reloj = true, rng = Math.random } = {}) {
@@ -179,18 +194,17 @@ export function terminarTurno(S) {
 export function costoDisparo(lineas, N) { return Math.max(...lineas.map(l => costo(l, N))); }
 
 // Resuelve el disparo del lado que tiene el turno. lineas: una recta, o dos con la ráfaga paralela.
+// opciones.prediccion: el costo que el jugador predijo (rango 5: si acierta, gana energía).
 // No cambia el turno: después hay que llamar a terminarTurno.
-export function disparar(S, lineas) {
+export function disparar(S, lineas, opciones = {}) {
   if (S.fase !== 'jugando') throw new Error('La partida no está en juego');
-  const atac = S.lados[S.turno], def = S.lados[otro(S.turno)];
+  const atac = S.lados[S.turno];
   const R = RANGOS[S.rango];
   const err = lineas.length === 2 ? validarRafaga(lineas[0], lineas[1], S.rango) : validar(lineas[0], S.rango);
   if (err) throw new Error(err);
-  if (lineas.length === 2 && atac.cartas < 1) throw new Error('No tienes ráfagas paralelas.');
+  if (lineas.length === 2 && (!R.poderes.includes('rafaga') || atac.cartas < 1)) throw new Error('No tienes ráfagas paralelas.');
   const c = costoDisparo(lineas, S.N);
-  if (c > atac.energia) throw new Error(`Esa recta cuesta ${c} y tienes ${atac.energia} de energía.`);
-
-  // cada punto, con si alguna recta inclinada pasa por él
+  if (c > atac.energia) throw new Error(R.ayuda === 'nada' ? 'No te alcanza la energía para esa recta.' : `Esa recta cuesta ${c} y tienes ${atac.energia} de energía.`);
   const pts = new Map();
   for (const l of lineas) for (const [x, y] of puntosDe(l, S.N)) {
     const kk = k(x, y);
@@ -198,9 +212,16 @@ export function disparar(S, lineas) {
     p.inclinada = p.inclinada || esInclinada(l);
     pts.set(kk, p);
   }
+  const acierto = !!R.bono && Number.isInteger(opciones.prediccion) && opciones.prediccion === c;
+  return resolver(S, [...pts.values()], { tipo: 'disparo', lineas, costo: c, cartas: lineas.length === 2 ? 1 : 0, bono: acierto ? BONO_PREDICCION : 0, texto: opciones.texto });
+}
 
+// Pega en una lista de puntos del rival y lleva las cuentas del atacante.
+function resolver(S, lista, { tipo, lineas, costo: c, cartas = 0, bono = 0, texto }) {
+  const atac = S.lados[S.turno], def = S.lados[otro(S.turno)];
+  const R = RANGOS[S.rango];
   const puntos = [];
-  for (const p of pts.values()) {
+  for (const p of lista) {
     const kk = k(p.x, p.y);
     let barco = null, idx = -1;
     for (const b of def.flota) {
@@ -220,7 +241,6 @@ export function disparar(S, lineas) {
     atac.tocados++;
     puntos.push({ x: p.x, y: p.y, res: 'tocado', barco: barco.id });
   }
-
   const hundidos = [];
   for (const b of def.flota) {
     if (!b.hundido && b.golpes.every(Boolean)) {
@@ -230,17 +250,180 @@ export function disparar(S, lineas) {
       if (R.cartas) atac.cartas++;
     }
   }
-  if (lineas.length === 2) atac.cartas--;
+  atac.cartas -= cartas;
   atac.energia -= c;
+  if (bono) atac.energia = Math.min(ENERGIA.max, atac.energia + bono);
   atac.disparos++;
   atac.gasto += c;
   S.ultimo[S.turno] = lineas;
-
+  // informe del espía: quien pierde un barco recibe dos ecuaciones que se cruzan en un barco del atacante
+  if (R.informes && hundidos.length && !def.flota.every(b => b.hundido)) {
+    for (let i = 0; i < hundidos.length; i++) {
+      const inf = informeEspia(atac.flota, S.N, S.rng || Math.random);
+      if (inf) { def.informes = def.informes || []; def.informes.push(inf); }
+    }
+  }
   if (def.flota.every(b => b.hundido)) { S.fase = 'fin'; S.ganador = S.turno; }
-  const res = { lado: S.turno, lineas, costo: c, puntos, hundidos, gano: S.fase === 'fin' };
+  const res = { lado: S.turno, tipo, lineas, costo: c, puntos, hundidos, bono, texto, gano: S.fase === 'fin' };
   S.log.push({ lado: S.turno, texto: resumenDisparo(res), ronda: S.ronda });
   if (S.log.length > 60) S.log.shift();
   return res;
+}
+
+// ---------- cartas de los rangos 4 y 5 ----------
+export const debajoOEncima = (l, x, y) => { // > 0 si (x, y) queda por encima de la recta
+  const { m, b } = l;
+  return y * m.d * b.d - (m.n * x * b.d + b.n * m.d);
+};
+
+// Sonar: cuenta los puntos de barco rival sin dañar que quedan por encima de la recta (y > mx + b).
+// No gasta el turno: después todavía puedes disparar.
+export function sonar(S, l) {
+  if (S.fase !== 'jugando') throw new Error('La partida no está en juego');
+  const atac = S.lados[S.turno], def = S.lados[otro(S.turno)];
+  const R = RANGOS[S.rango];
+  if (!R.poderes.includes('sonar')) throw new Error('El sonar se usa desde el rango Capitán.');
+  if (atac.cartas < 1) throw new Error('No tienes cartas para el sonar.');
+  if (atac.energia < PODERES.sonar.costo) throw new Error(`El sonar cuesta ${PODERES.sonar.costo} de energía.`);
+  if (l.v) throw new Error('El sonar necesita una recta que no sea vertical, para saber qué queda por encima.');
+  const err = validar(l, S.rango);
+  if (err && !/no toca ningún punto/.test(err)) throw new Error(err);
+  let cuenta = 0;
+  for (const b of def.flota) b.celdas.forEach(([x, y], i) => { if (!b.golpes[i] && debajoOEncima(l, x, y) > 0) cuenta++; });
+  atac.cartas--;
+  atac.energia -= PODERES.sonar.costo;
+  atac.gasto += PODERES.sonar.costo;
+  const res = { lado: S.turno, tipo: 'sonar', linea: l, cuenta };
+  S.log.push({ lado: S.turno, texto: resumenSonar(res), ronda: S.ronda });
+  return res;
+}
+
+// Punto donde se cruzan dos rectas inclinadas, si es un punto entero del tablero.
+export function cruce(l1, l2, N) {
+  if (!esInclinada(l1) || !esInclinada(l2)) return { error: 'El torpedo de cruce necesita dos rectas inclinadas.' };
+  const dm = frRestar(l1.m, l2.m);
+  if (dm.n === 0) return { error: 'Esas rectas son paralelas: no se cruzan.' };
+  const x = frMult(frRestar(l2.b, l1.b), fr(dm.d, dm.n));
+  const y = fr(l1.m.n * x.n * l1.b.d + l1.b.n * l1.m.d * x.d, l1.m.d * l1.b.d * x.d);
+  if (x.d !== 1 || y.d !== 1) return { error: `Se cruzan en (${fmtFr(x)}, ${fmtFr(y)}), que no es un punto entero.` };
+  if (Math.abs(x.n) > N || Math.abs(y.n) > N) return { error: `Se cruzan en ${fmtPunto(x.n, y.n)}, fuera del tablero.` };
+  return { x: x.n, y: y.n };
+}
+
+// Torpedo de cruce: pega solo en el cruce de dos rectas inclinadas. No gasta el turno.
+export function torpedo(S, l1, l2) {
+  if (S.fase !== 'jugando') throw new Error('La partida no está en juego');
+  const atac = S.lados[S.turno];
+  const R = RANGOS[S.rango];
+  if (!R.poderes.includes('torpedo')) throw new Error('El torpedo de cruce se usa en el rango Almirante.');
+  if (atac.cartas < 1) throw new Error('No tienes cartas para el torpedo.');
+  if (atac.energia < PODERES.torpedo.costo) throw new Error(`El torpedo cuesta ${PODERES.torpedo.costo} de energía.`);
+  for (const l of [l1, l2]) { const e = validar(l, S.rango); if (e && !/no toca ningún punto/.test(e)) throw new Error(e); }
+  const p = cruce(l1, l2, S.N);
+  if (p.error) throw new Error(p.error);
+  return resolver(S, [{ x: p.x, y: p.y, inclinada: true }], { tipo: 'torpedo', lineas: [l1, l2], costo: PODERES.torpedo.costo, cartas: 1 });
+}
+
+// Dos rectas de pendiente entera que se cruzan en un punto de barco que todavía no ha sido tocado.
+export function informeEspia(flota, N, rng = Math.random) {
+  const libres = flota.flatMap(b => b.celdas.filter((_, i) => !b.golpes[i]));
+  if (!libres.length) return null;
+  const [x, y] = libres[Math.floor(rng() * libres.length)];
+  const ms = [1, -1, 2, -2, 3, -3];
+  const m1 = ms[Math.floor(rng() * ms.length)];
+  let m2 = m1;
+  while (m2 === m1) m2 = ms[Math.floor(rng() * ms.length)];
+  return { lineas: [conPendiente(fr(m1), fr(y - m1 * x)), conPendiente(fr(m2), fr(y - m2 * x))] };
+}
+
+// Escribe una recta como ax + by = c con enteros (para el informe del espía).
+export function fmtGeneral(l) {
+  if (l.v) return fmtRecta(l);
+  // y = (p/q)x + (r/s)  →  multiplicar por qs: p·s·x − q·s·y = −r·q
+  let a = l.m.n * l.b.d, bb = -l.m.d * l.b.d, c = -l.b.n * l.m.d;
+  const g = mcd(mcd(a, bb), c || 0) || 1;
+  a /= g; bb /= g; c /= g;
+  if (a < 0 || (a === 0 && bb < 0)) { a = -a; bb = -bb; c = -c; }
+  const term = (coef, v, primero) => {
+    if (coef === 0) return '';
+    const s = coef < 0 ? (primero ? MENOS : ` ${MENOS} `) : (primero ? '' : ' + ');
+    const n = Math.abs(coef) === 1 ? '' : Math.abs(coef);
+    return `${s}${n}${v}`;
+  };
+  const izq = term(a, 'x', true) + term(bb, 'y', a === 0);
+  return `${izq} = ${c < 0 ? MENOS + Math.abs(c) : c + 0}`;
+}
+
+// ---------- escritura libre ----------
+// Lee una ecuación lineal en x y y, como "2x + 3y = 6", "y - 1 = 2(x - 3)" o "y = x/3 + 1".
+export function leerEcuacion(texto) {
+  const t = String(texto || '').replace(/[−–—]/g, '-').replace(/[·×]/g, '*').replace(/\s+/g, '').toLowerCase();
+  if (!t) return { error: 'Escribe una ecuación, por ejemplo 2x + 3y = 6.' };
+  if (/[.,]\d/.test(t)) return { error: 'Usa fracciones en vez de decimales, por ejemplo 1/2 en vez de 0,5.' };
+  if (!/^[0-9xy+\-*/()=]+$/.test(t)) return { error: 'Solo se pueden usar números, x, y, +, −, *, /, paréntesis y =.' };
+  const partes = t.split('=');
+  if (partes.length !== 2 || !partes[0] || !partes[1]) return { error: 'La ecuación necesita un solo signo =, con algo a cada lado.' };
+  let i = 0, src = '';
+  const cero = () => ({ x: fr(0), y: fr(0), c: fr(0) });
+  const suma = (a, b, sg = 1) => ({ x: frSum(a.x, b.x, sg), y: frSum(a.y, b.y, sg), c: frSum(a.c, b.c, sg) });
+  const esCte = a => a.x.n === 0 && a.y.n === 0;
+  const escala = (a, f) => ({ x: frMult(a.x, f), y: frMult(a.y, f), c: frMult(a.c, f) });
+  const falla = m => { throw new Error(m); };
+  function expr() {
+    let v = termino();
+    while (src[i] === '+' || src[i] === '-') { const sg = src[i++] === '-' ? -1 : 1; v = suma(v, termino(), sg); }
+    return v;
+  }
+  function termino() {
+    let v = factor();
+    for (;;) {
+      if (src[i] === '*') { i++; v = producto(v, factor()); }
+      else if (src[i] === '/') {
+        i++; const d = factor();
+        if (!esCte(d) || d.c.n === 0) falla('Solo se puede dividir entre un número distinto de cero.');
+        v = escala(v, fr(d.c.d, d.c.n));
+      } else if (src[i] && /[0-9xy(]/.test(src[i])) v = producto(v, factor());
+      else return v;
+    }
+  }
+  function producto(a, b) {
+    if (esCte(a)) return escala(b, a.c);
+    if (esCte(b)) return escala(a, b.c);
+    return falla('La ecuación tiene que ser lineal: no multipliques x ni y entre sí.');
+  }
+  function factor() {
+    const ch = src[i];
+    if (ch === '-') { i++; return escala(factor(), fr(-1)); }
+    if (ch === '+') { i++; return factor(); }
+    if (ch === '(') { i++; const v = expr(); if (src[i] !== ')') falla('Falta cerrar un paréntesis.'); i++; return v; }
+    if (ch === 'x') { i++; return { ...cero(), x: fr(1) }; }
+    if (ch === 'y') { i++; return { ...cero(), y: fr(1) }; }
+    const m = /^\d{1,5}/.exec(src.slice(i));
+    if (m) { i += m[0].length; return { ...cero(), c: fr(+m[0]) }; }
+    return falla(ch ? `No entiendo "${ch}" en la ecuación.` : 'La ecuación quedó incompleta.');
+  }
+  try {
+    src = partes[0]; i = 0; const L = expr(); if (i < src.length) falla(`No entiendo "${src[i]}" en la ecuación.`);
+    src = partes[1]; i = 0; const Rr = expr(); if (i < src.length) falla(`No entiendo "${src[i]}" en la ecuación.`);
+    const e = suma(L, Rr, -1); // a·x + b·y + c = 0
+    if (e.x.n === 0 && e.y.n === 0) return { error: 'Esa ecuación no tiene x ni y: no es una recta.' };
+    if (e.y.n === 0) {
+      const a = frMult(e.c, fr(-e.x.d, e.x.n));
+      if (a.d !== 1) return { error: `Es la recta x = ${fmtFr(a)}, que no pasa por ningún punto entero.` };
+      return { linea: vertical(a.n) };
+    }
+    const inv = fr(-e.y.d, e.y.n);
+    return { linea: conPendiente(frMult(e.x, inv), frMult(e.c, inv)) };
+  } catch (err) { return { error: err.message }; }
+}
+function frSum(a, b, sg = 1) { return fr(a.n * b.d + sg * b.n * a.d, a.d * b.d); }
+
+// Recta que pasa por dos puntos enteros.
+export function rectaPorDosPuntos(x1, y1, x2, y2) {
+  if (x1 === x2 && y1 === y2) return { error: 'Los dos puntos son el mismo: escribe dos puntos distintos.' };
+  if (x1 === x2) return { linea: vertical(x1) };
+  const m = fr(y2 - y1, x2 - x1);
+  return { linea: conPendiente(m, fr(y1 * m.d - m.n * x1, m.d)) };
 }
 
 export function pasar(S) {
@@ -253,8 +436,7 @@ export const fmtPunto = fmtP;
 
 export function resumenDisparo(r) {
   const otro = r.otro || 'La máquina';
-  const quien = r.lado === 'jugador' ? 'Disparaste' : `${otro} disparó`;
-  const rectas = r.lineas.map(fmtRecta).join(' junto con ');
+  const yo = r.lado === 'jugador';
   const toc = r.puntos.filter(p => p.res === 'tocado').map(p => fmtP(p.x, p.y));
   const eco = r.puntos.filter(p => p.res === 'eco').map(p => fmtP(p.x, p.y));
   const agua = r.puntos.filter(p => p.res === 'agua').length;
@@ -263,9 +445,26 @@ export function resumenDisparo(r) {
   if (eco.length) partes.push(`eco en ${eco.join(', ')}`);
   if (agua) partes.push(`agua en ${agua} ${agua === 1 ? 'punto' : 'puntos'}`);
   if (!partes.length) partes.push('solo puntos ya tocados');
-  let t = `${quien} ${rectas} (costo ${r.costo}): ${partes.join('; ')}.`;
-  for (const h of r.hundidos) t += ` ¡${r.lado === 'jugador' ? 'Hundiste' : `${otro} hundió`} ${r.lado === 'jugador' ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
+  let t;
+  if (r.tipo === 'torpedo') {
+    const p = r.puntos[0];
+    t = `${yo ? 'Lanzaste' : `${otro} lanzó`} un torpedo de cruce con ${r.lineas.map(fmtRecta).join(' y ')}, que se cruzan en ${fmtP(p.x, p.y)}: ${partes.join('; ')}.`;
+  } else {
+    const rectas = r.lineas.map(fmtRecta).join(' junto con ');
+    const escrita = r.texto && r.lineas.length === 1 && limpiaTexto(r.texto) !== rectas ? `${limpiaTexto(r.texto)}, o sea ${rectas}` : rectas;
+    t = `${yo ? 'Disparaste' : `${otro} disparó`} ${escrita} (costo ${r.costo}): ${partes.join('; ')}.`;
+  }
+  if (r.bono) t += yo ? ` Acertaste el costo: +${r.bono} de energía.` : ` ${otro} acertó el costo y ganó ${r.bono} de energía.`;
+  for (const h of r.hundidos) t += ` ¡${yo ? 'Hundiste' : `${otro} hundió`} ${yo ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
   return t;
+}
+export const limpiaTexto = t => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+
+export function resumenSonar(r) {
+  const otro = r.otro || 'La máquina';
+  if (r.lado !== 'jugador') return `${otro} usó el sonar con ${fmtRecta(r.linea)}.`;
+  const n = r.cuenta;
+  return `Sonar con ${fmtRecta(r.linea)}: ${n === 0 ? 'no queda ningún punto de barco' : n === 1 ? 'queda 1 punto de barco' : `quedan ${n} puntos de barco`} sin tocar por encima de la recta.`;
 }
 const articulo = id => (id === 'fragata' || id === 'lancha') ? 'la' : 'el';
 export { articulo };

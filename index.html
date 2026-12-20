@@ -69,6 +69,10 @@ ul.reglas li{margin:3px 0}
 input.codigo{width:7.5em;text-transform:uppercase;letter-spacing:.15em;text-align:center}
 .sala{margin:0 0 10px}
 .sala b{font:700 28px/1 Kalam,cursive;letter-spacing:.1em;color:var(--red)}
+input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,22em);padding:8px 10px;border:1.5px solid var(--grid2);border-radius:8px;background:var(--paper);min-height:46px}
+.pred input{width:5em;font-size:20px;padding:6px 10px;border:1.5px solid var(--grid2);border-radius:8px;background:var(--paper)}
+.informes{border-color:var(--violet)}
+.informes ul{margin:6px 0 0;padding-inline-start:20px}
 .juego{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:900px){.juego{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}}
 .estado{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 14px;margin-bottom:8px}
@@ -121,7 +125,7 @@ input.codigo{width:7.5em;text-transform:uppercase;letter-spacing:.15em;text-alig
 <body>
 <header><div class="in">
   <h1>Batalla de <span>Rectas</span></h1>
-  <p>Prototipo · 1 contra 1 contra la máquina · rangos 1 a 3</p>
+  <p>Prototipo · contra la máquina o en línea · rangos 1 a 5</p>
 </div></header>
 <main>
   <section id="prep" class="prep">
@@ -201,7 +205,12 @@ input.codigo{width:7.5em;text-transform:uppercase;letter-spacing:.15em;text-alig
           <button class="btn pri" id="disparar" type="button">Disparar</button>
           <button class="btn" id="pasar" type="button">Pasar turno</button>
           <button class="btn" id="rafaga" type="button" hidden></button>
+          <button class="btn" id="sonar" type="button" hidden></button>
+          <button class="btn" id="torpedo" type="button" hidden></button>
         </div>
+        <label class="campo pred" id="predCampo" hidden>Costo que predices (si aciertas, ganas 2 de energía) <input id="prediccion" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
+        <p class="nota" id="cartasInfo" hidden></p>
+        <div class="msg informes" id="informes" hidden></div>
         <div class="msg" id="msg" aria-live="polite"></div>
       </div>
       <div class="hoja" style="margin-top:16px">

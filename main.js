@@ -22,8 +22,9 @@ let salaInfo = null;  // sala encontrada con un código, antes de entrar
 let ultimoEvento = 0, versionVista = -1, pollId = null, finMostrado = false, ocupado = false;
 
 function nuevaUI(rango) {
-  return { forma: rango === 1 ? 'y' : 'mx', rafaga: false,
-           c: { an: '0', a2n: '2', mn: '1', md: '1', bn: '0', bd: '1', b2n: '2', b2d: '1' } };
+  return { forma: rango === 1 ? 'y' : rango >= 4 ? 'libre' : 'mx', rafaga: false, torpedo: false,
+           c: { an: '0', a2n: '2', mn: '1', md: '1', bn: '0', bd: '1', b2n: '2', b2d: '1',
+                x1n: '0', y1n: '0', x2n: '1', y2n: '2', libre: '2x + 3y = 6', libre2: '2x + 3y = 12', t1: 'y = x + 1', t2: 'y = -x + 3', pred: '' } };
 }
 
 try { Object.assign(opciones, JSON.parse(localStorage.getItem('batalla-rectas-opciones') || '{}')); } catch {}
@@ -156,24 +157,54 @@ function leerNum(id, nombre, conFrac) {
   return { f: G.fr(+n, d) };
 }
 
+function leerDos(pre) {
+  const v = [];
+  for (const id of ['x1', 'y1', 'x2', 'y2']) {
+    const r = leerNum(pre + id, `${id[0]}${id[1] === '1' ? '₁' : '₂'}`, false);
+    if (r.error) return r;
+    v.push(r.f.n);
+  }
+  return G.rectaPorDosPuntos(...v);
+}
+
 function leer() {
   const R = RANGO(), fracs = R.fracciones;
-  const out = [];
-  const forma = ui.forma;
-  const ids = forma === 'x' ? ['a', 'a2'] : ['b', 'b2'];
-  const n = ui.rafaga ? 2 : 1;
-  let m = null;
-  if (forma === 'mx') { const r = leerNum('m', 'm', fracs); if (r.error) return r; m = r.f; }
-  for (let i = 0; i < n; i++) {
-    const r = leerNum(ids[i], forma === 'x' ? 'a' : 'b', forma !== 'x' && fracs);
-    if (r.error) return r;
-    if (forma === 'x') { if (r.f.d !== 1) return { error: 'En x = a, a es entero.' }; out.push(G.vertical(r.f.n)); }
-    else if (forma === 'y') out.push(G.horizontal(r.f));
-    else out.push(G.conPendiente(m, r.f));
+  if (ui.torpedo) {
+    const a = G.leerEcuacion(ui.c.t1), b = G.leerEcuacion(ui.c.t2);
+    if (a.error) return { error: `Primera recta: ${a.error}` };
+    if (b.error) return { error: `Segunda recta: ${b.error}` };
+    const p = G.cruce(a.linea, b.linea, S.N);
+    if (p.error) return { error: p.error, lineas: [a.linea, b.linea] };
+    return { lineas: [a.linea, b.linea], torpedo: p };
   }
-  const err = n === 2 ? G.validarRafaga(out[0], out[1], S.rango) : G.validar(out[0], S.rango);
+  const forma = ui.forma;
+  const out = [];
+  let texto = null;
+  if (forma === 'libre' || forma === 'dos') {
+    const r = forma === 'libre' ? G.leerEcuacion(ui.c.libre) : leerDos('');
+    if (r.error) return r;
+    out.push(r.linea);
+    texto = forma === 'libre' ? ui.c.libre : `por (${ui.c.x1n}, ${ui.c.y1n}) y (${ui.c.x2n}, ${ui.c.y2n})`;
+    if (ui.rafaga) {
+      const r2 = G.leerEcuacion(ui.c.libre2);
+      if (r2.error) return { error: `Segunda recta: ${r2.error}` };
+      out.push(r2.linea);
+    }
+  } else {
+    const ids = forma === 'x' ? ['a', 'a2'] : ['b', 'b2'];
+    let m = null;
+    if (forma === 'mx') { const r = leerNum('m', 'm', fracs); if (r.error) return r; m = r.f; }
+    for (let i = 0; i < (ui.rafaga ? 2 : 1); i++) {
+      const r = leerNum(ids[i], forma === 'x' ? 'a' : 'b', forma !== 'x' && fracs);
+      if (r.error) return r;
+      if (forma === 'x') { if (r.f.d !== 1) return { error: 'En x = a, a es entero.' }; out.push(G.vertical(r.f.n)); }
+      else if (forma === 'y') out.push(G.horizontal(r.f));
+      else out.push(G.conPendiente(m, r.f));
+    }
+  }
+  const err = out.length === 2 ? G.validarRafaga(out[0], out[1], S.rango) : G.validar(out[0], S.rango);
   if (err) return { error: err, lineas: out };
-  return { lineas: out };
+  return { lineas: out, texto: texto ? G.limpiaTexto(texto) : null };
 }
 
 // ---------- pantalla de preparación ----------
@@ -193,7 +224,7 @@ function renderPrep() {
   $('prepAyuda').textContent = prepAyuda || (elegido
     ? `Elegiste ${G.articulo(prepSel)} ${sp.nombre.toLowerCase()}. Toca otro punto para moverl${prepSel === 'fragata' || prepSel === 'lancha' ? 'a' : 'o'} o cambia su dirección.`
     : `Toca el punto donde empieza ${G.articulo(prepSel)} ${sp.nombre.toLowerCase()}.`);
-  $('opRango').innerHTML = [1, 2, 3].map(r => {
+  $('opRango').innerHTML = Object.keys(G.RANGOS).map(Number).map(r => {
     const R = G.RANGOS[r];
     return `<label><input type="radio" name="rango" value="${r}" ${opciones.rango === r ? 'checked' : ''} ${salaInfo ? 'disabled' : ''}><span>${r}. ${R.nombre}<small>${esc(R.resumen)}</small></span></label>`;
   }).join('');
@@ -341,13 +372,14 @@ function textoEvento(ev, miLado, rival) {
   const yo = ev.lado === miLado;
   if (ev.tipo === 'pasar') return yo ? 'Pasaste el turno.' : `${rival} pasó el turno.`;
   if (ev.tipo === 'tiempo') return yo ? 'Se acabó tu tiempo y pasó el turno.' : `Se acabó el tiempo de ${rival} y pasó el turno.`;
-  return G.resumenDisparo({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
+  if (ev.tipo === 'sonar') return G.resumenSonar({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
+  return G.resumenDisparo({ tipo: ev.tipo, ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
 }
 
 function desdeServidor(E) {
   const rival = E.rival?.apodo || 'Tu rival';
   const lado = l => ({ flota: l?.flota || [], marcas: l?.marcas || {}, energia: l?.energia ?? 0, cartas: l?.cartas ?? 0,
-                       disparos: l?.disparos ?? 0, gasto: l?.gasto ?? 0, tocados: l?.tocados ?? 0 });
+                       disparos: l?.disparos ?? 0, gasto: l?.gasto ?? 0, tocados: l?.tocados ?? 0, informes: l?.informes || [] });
   const riv = lado(E.rival); riv.flota = E.rival?.barcos || [];
   return {
     modo: 'linea', v: 1, rango: E.rango, nivel: 'normal', reloj: E.reloj, N: G.RANGOS[E.rango].N, codigo: E.codigo,
@@ -394,7 +426,7 @@ async function refrescar(forzar) {
     for (const ev of E.eventos) {
       if (ev.id <= ultimoEvento || ev.lado === E.lado) continue;
       msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival');
-      if (ev.tipo === 'disparo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
+      if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
     }
     if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
   } else if (S.fase === 'esperando') msgs.jugador = 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
@@ -420,20 +452,34 @@ function numW(id, frac, nombre) {
     <span class="frac ${frac ? 'con-den' : ''}"><input id="f-${id}n" data-c="${id}n" type="text" inputmode="numeric" autocomplete="off" maxlength="4" aria-label="${nombre}${frac ? ', numerador' : ''}" value="${v}">${frac ? `<input class="den" id="f-${id}d" data-c="${id}d" type="text" inputmode="numeric" autocomplete="off" maxlength="1" aria-label="${nombre}, denominador" value="${d}">` : ''}</span></span>`;
 }
 
+function textoW(key, nombre, ph) {
+  return `<input class="libre" id="f-${key}" data-c="${key}" type="text" autocomplete="off" spellcheck="false" maxlength="40" aria-label="${nombre}" placeholder="${ph}" value="${esc(ui.c[key] ?? '')}">`;
+}
+
 function renderEcu() {
   const R = RANGO(), fr = R.fracciones, f = ui.forma;
+  $('formas').hidden = ui.torpedo;
   $('formas').innerHTML = R.formas.map(x => {
-    const t = { x: 'x = a', y: 'y = b', mx: 'y = mx + b' }[x];
+    const t = { x: 'x = a', y: 'y = b', mx: 'y = mx + b', dos: 'Por dos puntos', libre: 'Escribir la ecuación' }[x];
     return `<label><input type="radio" name="forma" value="${x}" ${f === x ? 'checked' : ''}>${t}</label>`;
   }).join('');
+  if (ui.torpedo) {
+    $('ecu1').innerHTML = `<span class="t">1.</span>${textoW('t1', 'Primera recta del torpedo', 'y = 2x − 3')}`;
+    $('ecu2').innerHTML = `<span class="t">2.</span>${textoW('t2', 'Segunda recta del torpedo', 'x + y = 3')}`;
+    $('ecu2').hidden = false;
+    return;
+  }
   if (f === 'x') $('ecu1').innerHTML = `<span class="t">x =</span>${numW('a', false, 'a')}`;
   else if (f === 'y') $('ecu1').innerHTML = `<span class="t">y =</span>${numW('b', fr, 'b')}`;
-  else $('ecu1').innerHTML = `<span class="t">y =</span>${numW('m', fr, 'm')}<span class="t">x +</span>${numW('b', fr, 'b')}`;
+  else if (f === 'mx') $('ecu1').innerHTML = `<span class="t">y =</span>${numW('m', fr, 'm')}<span class="t">x +</span>${numW('b', fr, 'b')}`;
+  else if (f === 'dos') $('ecu1').innerHTML = `<span class="t">por (</span>${numW('x1', false, 'x₁')}<span class="t">,</span>${numW('y1', false, 'y₁')}<span class="t">) y (</span>${numW('x2', false, 'x₂')}<span class="t">,</span>${numW('y2', false, 'y₂')}<span class="t">)</span>`;
+  else $('ecu1').innerHTML = textoW('libre', 'Ecuación de la recta', '2x + 3y = 6  o  y − 1 = 2(x − 3)');
   $('ecu2').hidden = !ui.rafaga;
   if (ui.rafaga) {
     if (f === 'x') $('ecu2').innerHTML = `<span class="t">y otra: x =</span>${numW('a2', false, 'la segunda a')}`;
     else if (f === 'y') $('ecu2').innerHTML = `<span class="t">y otra: y =</span>${numW('b2', fr, 'el segundo b')}`;
-    else $('ecu2').innerHTML = `<span class="t">y otra: y = <span id="mEco"></span>x +</span>${numW('b2', fr, 'el segundo b')}`;
+    else if (f === 'mx') $('ecu2').innerHTML = `<span class="t">y otra: y = <span id="mEco"></span>x +</span>${numW('b2', fr, 'el segundo b')}`;
+    else $('ecu2').innerHTML = `<span class="t">y otra, paralela:</span>${textoW('libre2', 'Segunda recta, paralela', '2x + 3y = 12')}`;
   }
 }
 
@@ -456,20 +502,31 @@ function actualizar() {
   if (!miTurno()) txt = S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? 'Cuando entre tu rival, podrás disparar.' : '';
   else if (r.error && !r.lineas?.length) txt = `<span class="error">${esc(r.error)}</span>`;
   else if (r.error) txt = `<span class="error">${esc(r.error)}</span>`;
-  else {
+  else if (ui.torpedo) {
+    txt = `Las rectas se cruzan en un punto entero. El torpedo cuesta <b>${G.PODERES.torpedo.costo}</b> de energía y una carta, y no gasta tu turno.`;
+    if (L.energia < G.PODERES.torpedo.costo) txt += ` <span class="error">Tienes ${L.energia}: no te alcanza.</span>`;
+    else puede = true;
+  } else if (R.ayuda === 'nada') {
+    txt = 'La recta está bien escrita. En este rango no se muestra el costo: calcúlalo tú.';
+    puede = true;
+  } else {
     const costos = r.lineas.map(l => G.costo(l, S.N));
+    const despejada = r.texto ? ` Despejada: ${esc(G.fmtRecta(r.lineas[0]))}.` : '';
     txt = r.lineas.length === 2
       ? `Tocan <b>${costos[0]}</b> y <b>${costos[1]}</b> puntos. Con la ráfaga pagas solo la más cara: <b>${p.c}</b> de energía.`
-      : `Toca <b>${p.c}</b> ${p.c === 1 ? 'punto entero' : 'puntos enteros'}, así que cuesta <b>${p.c}</b> de energía.`;
+      : R.ayuda === 'costo' ? `Cuesta <b>${p.c}</b> de energía.` : `Toca <b>${p.c}</b> ${p.c === 1 ? 'punto entero' : 'puntos enteros'}, así que cuesta <b>${p.c}</b> de energía.${despejada}`;
     if (p.c > L.energia) txt += ` <span class="error">Tienes ${L.energia}: no te alcanza.</span>`;
     else puede = true;
   }
   $('costo').innerHTML = txt;
   $('disparar').disabled = !puede;
+  $('disparar').textContent = ui.torpedo ? 'Lanzar torpedo' : 'Disparar';
   $('pasar').disabled = !miTurno();
+  const so = $('sonar');
+  so.disabled = !(miTurno() && !ui.torpedo && !ui.rafaga && r && !r.error && r.lineas?.length === 1 && !r.lineas[0].v && L.cartas > 0 && L.energia >= G.PODERES.sonar.costo);
   const me = $('mEco'); if (me) me.textContent = r?.lineas?.[0] && !r.lineas[0].v ? G.fmtFr(r.lineas[0].m) : 'm';
   // energía
-  const gasta = puede ? p.c : 0;
+  const gasta = puede ? (ui.torpedo ? G.PODERES.torpedo.costo : R.ayuda === 'nada' ? 0 : p.c) : 0;
   $('enNum').textContent = L.energia;
   $('barra').innerHTML = Array.from({ length: G.ENERGIA.max }, (_, i) => {
     let c = i < L.energia ? (i >= L.energia - gasta ? 'gasta' : 'lleno') : '';
@@ -482,7 +539,7 @@ function actualizar() {
     N: S.N, marcas: M.marcas, rayados: true,
     barcos: M.flota.filter(b => b.hundido || S.fase === 'fin'),
     ultimo: S.ultimo.jugador || [], animar: nuevos.radar,
-    preview: (r?.lineas?.length && !r.error) ? { lineas: r.lineas, puntos: p.puntos, verRecta: R.verRecta } : null,
+    preview: (r?.lineas?.length && !r.error && !ui.torpedo && (R.ayuda === 'recta' || R.ayuda === 'puntos')) ? { lineas: r.lineas, puntos: p.puntos, verRecta: R.ayuda === 'recta' } : null,
     sel,
   });
   nuevos.radar = null;
@@ -501,10 +558,25 @@ function renderJuego(completo) {
     : `· contra ${esc(rival)}`}`;
   $('titMia').textContent = `Tu tablero (donde dispara ${enLineaAhora() ? rival : 'la máquina'})`;
   $('turno').classList.toggle('maq', S.turno === 'maquina' && S.fase === 'jugando');
+  const pod = R.poderes || [];
   const rf = $('rafaga');
-  rf.hidden = !(R.cartas && (L.cartas > 0 || ui.rafaga));
-  rf.textContent = ui.rafaga ? 'Quitar la ráfaga' : `Usar ráfaga paralela (${L.cartas})`;
+  rf.hidden = !(pod.includes('rafaga') && (L.cartas > 0 || ui.rafaga)) || ui.torpedo;
+  rf.textContent = ui.rafaga ? 'Quitar la ráfaga' : 'Ráfaga paralela';
   rf.disabled = !miTurno();
+  $('sonar').hidden = !(pod.includes('sonar') && L.cartas > 0) || ui.torpedo || ui.rafaga;
+  $('sonar').textContent = `Sonar con esta recta (${G.PODERES.sonar.costo})`;
+  const tp = $('torpedo');
+  tp.hidden = !(pod.includes('torpedo') && (L.cartas > 0 || ui.torpedo)) || ui.rafaga;
+  tp.textContent = ui.torpedo ? 'Volver a disparar rectas' : `Torpedo de cruce (${G.PODERES.torpedo.costo})`;
+  tp.disabled = !miTurno();
+  $('cartasInfo').hidden = !R.cartas;
+  $('cartasInfo').textContent = `Cartas de poder: ${L.cartas}. Ganas una cada vez que hundes un barco.${pod.includes('sonar') ? ' El sonar y el torpedo no gastan tu turno.' : ''}`;
+  $('predCampo').hidden = !R.bono || ui.torpedo;
+  if (completo) $('prediccion').value = '';
+  const infs = L.informes || [];
+  $('informes').hidden = !infs.length;
+  $('informes').innerHTML = infs.length ? `<b>Informes del espía</b>: cada par de ecuaciones se cruza en un punto con un barco de ${esc(enLineaAhora() ? nombreRival() : 'la máquina')}.<ul>${infs.map(f =>
+    `<li>${esc(G.fmtRecta(f.lineas[0]))} &nbsp;y&nbsp; ${esc(G.fmtGeneral(f.lineas[1]))}</li>`).join('')}</ul>` : '';
   $('msg').innerHTML = [msgs.jugador && `<p>${esc(msgs.jugador)}</p>`, msgs.maquina && `<p style="color:var(--soft)">${esc(msgs.maquina)}</p>`].filter(Boolean).join('');
   const item = (b, mostrarGolpes) => {
     const sp = G.especDe(b.id), g = b.golpes.filter(Boolean).length;
@@ -528,12 +600,16 @@ async function jugadorDispara() {
   if (!miTurno() || ocupado) return;
   const r = leer();
   if (r.error || !r.lineas) return;
-  if (G.costoDisparo(r.lineas, S.N) > S.lados.jugador.energia) return;
+  const R = RANGO();
+  if (ui.torpedo) return jugadorTorpedo(r);
+  if (R.ayuda !== 'nada' && G.costoDisparo(r.lineas, S.N) > S.lados.jugador.energia) return;
+  const pt = ($('prediccion').value || '').trim();
+  const prediccion = R.bono && /^\d{1,2}$/.test(pt) ? +pt : null;
   if (enLineaAhora()) {
     ocupado = true; $('disparar').disabled = true;
     try {
-      const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas });
-      msgs.jugador = explicar({ ...res, lado: 'jugador' }); msgs.maquina = '';
+      const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_prediccion: prediccion, p_texto: r.texto });
+      msgs.jugador = explicar({ ...res, tipo: 'disparo', texto: r.texto, lado: 'jugador' }); msgs.maquina = '';
       nuevos.radar = { ...res, lado: 'jugador' };
       ui.rafaga = false;
       await refrescar(true);
@@ -541,8 +617,10 @@ async function jugadorDispara() {
     finally { ocupado = false; if (S) actualizar(); }
     return;
   }
+  let res;
+  try { res = G.disparar(S, r.lineas, { prediccion, texto: r.texto }); }
+  catch (e) { $('costo').innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
   pararReloj();
-  const res = G.disparar(S, r.lineas);
   msgs.jugador = explicar(res); msgs.maquina = '';
   nuevos.radar = res;
   if (S.fase === 'fin') { ui.rafaga = false; renderJuego(true); return fin(); }
@@ -550,6 +628,49 @@ async function jugadorDispara() {
   const habiaRafaga = ui.rafaga; ui.rafaga = false;
   renderJuego(habiaRafaga);
   programarMaquina();
+}
+
+async function jugadorTorpedo(r) {
+  if (enLineaAhora()) {
+    ocupado = true; $('disparar').disabled = true;
+    try {
+      const res = await rpc('br_torpedo', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas });
+      msgs.jugador = explicar({ ...res, tipo: 'torpedo', lado: 'jugador' }); msgs.maquina = '';
+      nuevos.radar = { ...res, lado: 'jugador' };
+      ui.torpedo = false;
+      await refrescar(true);
+    } catch (e) { $('costo').textContent = e.message; }
+    finally { ocupado = false; if (S) actualizar(); }
+    return;
+  }
+  let res;
+  try { res = G.torpedo(S, r.lineas[0], r.lineas[1]); }
+  catch (e) { $('costo').innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
+  msgs.jugador = explicar(res) + (S.fase === 'jugando' ? ' Todavía puedes disparar en este turno.' : '');
+  nuevos.radar = res;
+  ui.torpedo = false;
+  renderJuego(true);
+  if (S.fase === 'fin') fin();
+}
+
+async function jugadorSonar() {
+  if (!miTurno() || ocupado) return;
+  const r = leer();
+  if (r.error || !r.lineas || r.lineas.length !== 1) return;
+  let res;
+  if (enLineaAhora()) {
+    ocupado = true;
+    try { res = await rpc('br_sonar', { p_codigo: sala.codigo, p_token: sala.token, p_linea: r.lineas[0] }); }
+    catch (e) { $('costo').textContent = e.message; ocupado = false; return; }
+    ocupado = false;
+    msgs.jugador = G.resumenSonar({ lado: 'jugador', linea: res.linea, cuenta: res.cuenta }) + ' Todavía puedes disparar en este turno.';
+    await refrescar(true);
+    return;
+  }
+  try { res = G.sonar(S, r.lineas[0]); }
+  catch (e) { $('costo').innerHTML = `<span class="error">${esc(e.message)}</span>`; return; }
+  msgs.jugador = G.resumenSonar(res) + ' Todavía puedes disparar en este turno.';
+  renderJuego(false);
 }
 
 async function jugadorPasa(porTiempo) {
@@ -575,11 +696,18 @@ function programarMaquina() { clearTimeout(maqId); maqId = setTimeout(turnoMaqui
 
 function turnoMaquina() {
   if (!S || S.fase !== 'jugando' || S.turno !== 'maquina') return;
-  const d = decidir(S);
-  if (d.pasar) { G.pasar(S); msgs.maquina = 'La máquina pasó el turno para guardar energía.'; }
+  let d = decidir(S);
+  const extras = [];
+  while (d.torpedo) {
+    const t = G.torpedo(S, ...d.torpedo);
+    extras.push(explicar(t)); nuevos.mia = t;
+    if (S.fase === 'fin') { msgs.maquina = extras.join(' '); renderJuego(false); return fin(); }
+    d = decidir(S);
+  }
+  if (d.pasar) { G.pasar(S); msgs.maquina = [...extras, 'La máquina pasó el turno para guardar energía.'].join(' '); }
   else {
-    const res = G.disparar(S, d.lineas);
-    msgs.maquina = explicar(res);
+    const res = G.disparar(S, d.lineas, { prediccion: d.prediccion });
+    msgs.maquina = [...extras, explicar(res)].join(' ');
     nuevos.mia = res;
     if (S.fase === 'fin') { renderJuego(false); return fin(); }
     G.terminarTurno(S);
@@ -666,7 +794,13 @@ $('salaBanner').addEventListener('click', async e => {
   catch { e.target.textContent = `El código es ${S.codigo}`; }
 });
 $('pasar').addEventListener('click', () => jugadorPasa(false));
-$('rafaga').addEventListener('click', () => { ui.rafaga = !ui.rafaga; renderJuego(true); });
+$('rafaga').addEventListener('click', () => {
+  ui.rafaga = !ui.rafaga; ui.torpedo = false;
+  if (ui.rafaga && ui.forma === 'dos') ui.forma = 'libre';
+  renderJuego(true);
+});
+$('torpedo').addEventListener('click', () => { ui.torpedo = !ui.torpedo; ui.rafaga = false; renderJuego(true); });
+$('sonar').addEventListener('click', jugadorSonar);
 $('radar').addEventListener('click', e => {
   if (!S) return;
   const p = puntoDe($('radar'), e);

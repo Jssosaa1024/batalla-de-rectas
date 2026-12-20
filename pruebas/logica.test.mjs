@@ -133,7 +133,7 @@ test('se gana al hundir los 12 puntos', () => {
 });
 
 test('la máquina no mira tu flota: cambiarla sin cambiar lo que sabe no cambia su disparo', () => {
-  for (const rango of [1, 2, 3]) for (const nivel of ['facil', 'normal', 'dificil']) {
+  for (const rango of [1, 2, 3, 4, 5]) for (const nivel of ['facil', 'normal', 'dificil']) {
     const S = G.crearPartida({ rango, nivel, rng: rngSeed(11) });
     G.comenzar(S); G.pasar(S);
     const d1 = decidir(S, rngSeed(5));
@@ -144,18 +144,20 @@ test('la máquina no mira tu flota: cambiarla sin cambiar lo que sabe no cambia 
 });
 
 test('la máquina solo dispara rectas válidas que puede pagar', () => {
-  for (const rango of [1, 2, 3]) for (const nivel of ['facil', 'normal', 'dificil']) {
+  for (const rango of [1, 2, 3, 4, 5]) for (const nivel of ['facil', 'normal', 'dificil']) {
     const S = G.crearPartida({ rango, nivel, rng: rngSeed(rango * 31) });
     G.comenzar(S); G.pasar(S);
     const r = rngSeed(3);
     for (let t = 0; t < 40 && S.fase === 'jugando'; t++) {
-      const d = decidir(S, r);
+      let d = decidir(S, r);
+      while (d.torpedo) { G.torpedo(S, ...d.torpedo); if (S.fase !== 'jugando') break; d = decidir(S, r); }
+      if (S.fase !== 'jugando') break;
       if (d.pasar) G.pasar(S);
       else {
         const err = d.lineas.length === 2 ? G.validarRafaga(...d.lineas, rango) : G.validar(d.lineas[0], rango);
         assert.equal(err, null);
         assert.ok(G.costoDisparo(d.lineas, S.N) <= S.lados.maquina.energia);
-        G.disparar(S, d.lineas); G.terminarTurno(S);
+        G.disparar(S, d.lineas, { prediccion: d.prediccion }); if (S.fase !== 'jugando') break; G.terminarTurno(S);
       }
       if (S.fase === 'jugando') G.pasar(S);
     }
@@ -177,4 +179,70 @@ test('colocar barcos a mano', () => {
   assert.equal(G.validarColocacion(f, 'lancha', G.celdasBarco(0, 1, 2, 0), 6), null); // moverse a sí misma no choca
   assert.equal(G.flotaCompleta(f, 6), false);
   assert.equal(G.flotaCompleta(G.colocarFlota(6), 6), true);
+});
+
+test('escritura libre: forma general, punto-pendiente y fracciones', () => {
+  const l = t => { const r = G.leerEcuacion(t); return r.error ? 'ERROR' : fmtRecta(r.linea); };
+  assert.equal(l('2x + 3y = 6'), 'y = −(2/3)x + 2');
+  assert.equal(l('y - 1 = 2(x - 3)'), 'y = 2x − 5');
+  assert.equal(l('y − 2 = −(1/2)(x + 4)'), 'y = −(1/2)x');
+  assert.equal(l('x/3 - y = -1'), 'y = (1/3)x + 1');
+  assert.equal(l('4 = x'), 'x = 4');
+  assert.match(G.leerEcuacion('2x = 3').error, /no pasa por ningún punto entero/);
+  assert.match(G.leerEcuacion('xy = 2').error, /lineal/);
+  assert.match(G.leerEcuacion('y = 2x +').error, /incompleta/);
+  assert.match(G.leerEcuacion('y = 0.5x').error, /decimales/);
+  assert.equal(fmtRecta(G.rectaPorDosPuntos(-2, 1, 3, 2).linea), 'y = (1/5)x + 7/5');
+  assert.equal(fmtRecta(G.rectaPorDosPuntos(2, -1, 2, 5).linea), 'x = 2');
+  assert.match(G.rectaPorDosPuntos(1, 1, 1, 1).error, /mismo/);
+  // desde el rango 4 los denominadores pueden pasar de 6
+  const r = G.leerEcuacion('7y = x + 14').linea; // y = x/7 + 2
+  assert.match(validar(r, 3), /denominadores/);
+  assert.equal(validar(r, 4), null);
+  assert.equal(G.fmtGeneral(conPendiente(fr(-2, 3), fr(2))), '2x + 3y = 6');
+});
+
+test('sonar: cuenta los puntos de barco sin tocar por encima de la recta, sin gastar el turno', () => {
+  const S = partidaFija(4);
+  S.lados.jugador.cartas = 1;
+  const r = G.sonar(S, horizontal(fr(0))); // por encima de y = 0: portaaviones (4) y fragata (3,1) y (4,2)
+  assert.equal(r.cuenta, 6);
+  assert.equal(S.lados.jugador.energia, 13);
+  assert.equal(S.lados.jugador.cartas, 0);
+  assert.equal(S.turno, 'jugador');
+  assert.throws(() => G.sonar(S, horizontal(fr(0))), /cartas/);
+  S.lados.jugador.cartas = 1;
+  assert.throws(() => G.sonar(S, vertical(1)), /vertical/);
+  const S3 = partidaFija(3); S3.lados.jugador.cartas = 1;
+  assert.throws(() => G.sonar(S3, horizontal(fr(0))), /Capitán/);
+});
+
+test('torpedo de cruce: pega solo en el cruce, si es un punto entero', () => {
+  const S = partidaFija(5);
+  S.lados.jugador.cartas = 2;
+  assert.throws(() => G.torpedo(S, conPendiente(fr(1), fr(0)), conPendiente(fr(-1), fr(1))), /no es un punto entero/);
+  assert.throws(() => G.torpedo(S, conPendiente(fr(1), fr(0)), conPendiente(fr(1), fr(1))), /paralelas/);
+  assert.throws(() => G.torpedo(S, horizontal(fr(3)), conPendiente(fr(1), fr(1))), /inclinadas/);
+  const r = G.torpedo(S, conPendiente(fr(1), fr(-1)), conPendiente(fr(-1), fr(3))); // se cruzan en (2, 1)? 2−1 = 1 y −2+3 = 1
+  assert.deepEqual(r.puntos.map(p => [p.x, p.y, p.res]), [[2, 1, 'agua']]);
+  const r2 = G.torpedo(S, conPendiente(fr(1), fr(1)), conPendiente(fr(-1), fr(-3))); // (−2, −1): el submarino
+  assert.deepEqual(r2.puntos.map(p => [p.x, p.y, p.res]), [[-2, -1, 'tocado']]); // el torpedo va en rectas inclinadas
+  assert.equal(S.lados.jugador.cartas, 0);
+  assert.equal(S.lados.jugador.energia, 12);
+  assert.equal(S.turno, 'jugador');
+});
+
+test('rango 5: informe del espía al perder un barco y bono por predecir el costo', () => {
+  const S = partidaFija(5);
+  const c = G.costo(vertical(2), 6);
+  const r = G.disparar(S, [vertical(2)], { prediccion: c }); // hunde la lancha
+  assert.equal(r.bono, 2);
+  assert.equal(S.lados.jugador.energia, 16 - c + 2);
+  assert.equal(S.lados.maquina.informes.length, 1); // la máquina perdió la lancha
+  const inf = S.lados.maquina.informes[0];
+  const p = G.cruce(inf.lineas[0], inf.lineas[1], 6);
+  assert.ok(S.lados.jugador.flota.some(b => b.celdas.some(([x, y]) => x === p.x && y === p.y)), 'el cruce es un barco del jugador');
+  const S4 = partidaFija(4);
+  assert.equal(G.disparar(S4, [vertical(2)], { prediccion: c }).bono, 0); // el bono es solo del rango 5
+  assert.equal(S4.lados.maquina.informes.length, 0);
 });
