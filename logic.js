@@ -437,6 +437,7 @@ export const fmtPunto = fmtP;
 export function resumenDisparo(r) {
   const otro = r.otro || 'La máquina';
   const yo = r.lado === 'jugador';
+  const suj = yo && r.sujeto; // en equipos: el compañero que disparó
   const toc = r.puntos.filter(p => p.res === 'tocado').map(p => fmtP(p.x, p.y));
   const eco = r.puntos.filter(p => p.res === 'eco').map(p => fmtP(p.x, p.y));
   const agua = r.puntos.filter(p => p.res === 'agua').length;
@@ -448,14 +449,14 @@ export function resumenDisparo(r) {
   let t;
   if (r.tipo === 'torpedo') {
     const p = r.puntos[0];
-    t = `${yo ? 'Lanzaste' : `${otro} lanzó`} un torpedo de cruce con ${r.lineas.map(fmtRecta).join(' y ')}, que se cruzan en ${fmtP(p.x, p.y)}: ${partes.join('; ')}.`;
+    t = `${suj ? `${suj} lanzó` : yo ? 'Lanzaste' : `${otro} lanzó`} un torpedo de cruce con ${r.lineas.map(fmtRecta).join(' y ')}, que se cruzan en ${fmtP(p.x, p.y)}: ${partes.join('; ')}.`;
   } else {
     const rectas = r.lineas.map(fmtRecta).join(' junto con ');
     const escrita = r.texto && r.lineas.length === 1 && limpiaTexto(r.texto) !== rectas ? `${limpiaTexto(r.texto)}, o sea ${rectas}` : rectas;
-    t = `${yo ? 'Disparaste' : `${otro} disparó`} ${escrita} (costo ${r.costo}): ${partes.join('; ')}.`;
+    t = `${suj ? `${suj} disparó` : yo ? 'Disparaste' : `${otro} disparó`} ${escrita} (costo ${r.costo}): ${partes.join('; ')}.`;
   }
-  if (r.bono) t += yo ? ` Acertaste el costo: +${r.bono} de energía.` : ` ${otro} acertó el costo y ganó ${r.bono} de energía.`;
-  for (const h of r.hundidos) t += ` ¡${yo ? 'Hundiste' : `${otro} hundió`} ${yo ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
+  if (r.bono) t += suj ? ` ${suj} acertó el costo: +${r.bono} de energía para el equipo.` : yo ? ` Acertaste el costo: +${r.bono} de energía.` : ` ${otro} acertó el costo y ganó ${r.bono} de energía.`;
+  for (const h of r.hundidos) t += ` ¡${suj ? 'Hundieron' : yo ? 'Hundiste' : `${otro} hundió`} ${yo ? articulo(h) : 'tu'} ${especDe(h).nombre.toLowerCase()}!`;
   return t;
 }
 export const limpiaTexto = t => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 40);
@@ -464,7 +465,7 @@ export function resumenSonar(r) {
   const otro = r.otro || 'La máquina';
   if (r.lado !== 'jugador') return `${otro} usó el sonar con ${fmtRecta(r.linea)}.`;
   const n = r.cuenta;
-  return `Sonar con ${fmtRecta(r.linea)}: ${n === 0 ? 'no queda ningún punto de barco' : n === 1 ? 'queda 1 punto de barco' : `quedan ${n} puntos de barco`} sin tocar por encima de la recta.`;
+  return `${r.sujeto ? `${r.sujeto} usó el sonar. ` : ''}Sonar con ${fmtRecta(r.linea)}: ${n === 0 ? 'no queda ningún punto de barco' : n === 1 ? 'queda 1 punto de barco' : `quedan ${n} puntos de barco`} sin tocar por encima de la recta.`;
 }
 const articulo = id => (id === 'fragata' || id === 'lancha') ? 'la' : 'el';
 export { articulo };
@@ -491,3 +492,7 @@ export function flotaCompleta(flota, N) {
   return FLOTA.every(f => flota.some(b => b.id === f.id)) &&
     flota.every(b => !validarColocacion(flota, b.id, b.celdas, N));
 }
+
+// Frases ya escritas del modo equipos (el servidor tiene la misma lista, en el mismo orden).
+export const FRASES = ['Esa sale muy cara', 'Prueba con pendiente negativa', 'Prueba con pendiente positiva',
+  'Busquemos una recta empinada', 'Ahí ya disparamos', '¡Buena! Dispara esa', 'Usemos una carta', 'Guardemos energía'];

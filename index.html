@@ -73,6 +73,11 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 .pred input{width:5em;font-size:20px;padding:6px 10px;border:1.5px solid var(--grid2);border-radius:8px;background:var(--paper)}
 .informes{border-color:var(--violet)}
 .informes ul{margin:6px 0 0;padding-inline-start:20px}
+.equipo{margin-top:12px;padding-top:8px;border-top:2px dashed var(--line)}
+.propuesta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line)}
+.propuesta .btn{min-height:40px;font-size:17px;padding:4px 12px}
+.frases{display:flex;flex-wrap:wrap;gap:6px}
+.frases button{min-height:40px;padding:4px 10px;border:1.5px solid var(--line);border-radius:18px;background:var(--panel);cursor:pointer;font-size:16px}
 .juego{display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:900px){.juego{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-items:start}}
 .estado{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px 14px;margin-bottom:8px}
@@ -125,7 +130,7 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
 <body>
 <header><div class="in">
   <h1>Batalla de <span>Rectas</span></h1>
-  <p>Prototipo · contra la máquina o en línea · rangos 1 a 5</p>
+  <p>Prototipo · contra la máquina, 1 contra 1 o por equipos · rangos 1 a 5</p>
 </div></header>
 <main>
   <section id="prep" class="prep">
@@ -166,9 +171,17 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
       <label class="chk" id="chkReloj"><input type="checkbox" id="opReloj"> Turnos de 40 segundos</label>
       <div id="opLinea" hidden>
         <label class="campo">Tu apodo <input id="apodo" type="text" maxlength="16" autocomplete="nickname" placeholder="Por ejemplo, Capi"></label>
+        <fieldset style="margin-top:8px"><legend>Formato</legend>
+          <div class="seg" id="opTam">
+            <label><input type="radio" name="tam" value="1">1 contra 1</label>
+            <label><input type="radio" name="tam" value="2">2 contra 2</label>
+            <label><input type="radio" name="tam" value="3">3 contra 3</label>
+          </div>
+        </fieldset>
         <div class="acciones"><button class="btn pri" id="crearSala" type="button">Crear una sala</button></div>
         <p class="nota" style="margin:10px 0 4px">¿Te pasaron un código? Escríbelo para entrar a esa sala.</p>
         <div class="fila"><input id="codigoSala" class="codigo" type="text" maxlength="4" autocomplete="off" autocapitalize="characters" aria-label="Código de la sala" placeholder="ABCD"><button class="btn" id="buscarSala" type="button">Buscar la sala</button><button class="btn pri" id="entrarSala" type="button" hidden>Entrar</button></div>
+        <div class="acciones" id="equiposSala" hidden></div>
       </div>
       <div class="acciones" id="accMaquina"><button class="btn pri" id="empezar" type="button">Empezar a jugar</button></div>
       <p class="nota" id="faltan"></p>
@@ -211,6 +224,13 @@ input.libre{font:22px/1.2 "Patrick Hand","Comic Sans MS",cursive;width:min(100%,
         <label class="campo pred" id="predCampo" hidden>Costo que predices (si aciertas, ganas 2 de energía) <input id="prediccion" type="text" inputmode="numeric" maxlength="2" autocomplete="off"></label>
         <p class="nota" id="cartasInfo" hidden></p>
         <div class="msg informes" id="informes" hidden></div>
+        <div class="equipo" id="equipoPanel" hidden>
+          <p id="equipoInfo"></p>
+          <div id="propuestas"></div>
+          <h3>Chat del equipo</h3>
+          <div class="frases" id="frases"></div>
+          <ol class="log" id="chat"></ol>
+        </div>
         <div class="msg" id="msg" aria-live="polite"></div>
       </div>
       <div class="hoja" style="margin-top:16px">

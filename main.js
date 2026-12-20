@@ -230,6 +230,8 @@ function renderPrep() {
   }).join('');
   for (const i of document.querySelectorAll('input[name=nivel]')) i.checked = i.value === opciones.nivel;
   for (const i of document.querySelectorAll('input[name=modo]')) i.checked = i.value === opciones.modo;
+  for (const i of document.querySelectorAll('input[name=tam]')) { i.checked = +i.value === (opciones.tam || 1); i.disabled = !!salaInfo; }
+  $('opTam').closest('fieldset').hidden = !!salaInfo;
   $('opReloj').checked = !!opciones.reloj;
   const linea = opciones.modo === 'linea';
   const lista = G.flotaCompleta(prepFlota, N);
@@ -241,12 +243,29 @@ function renderPrep() {
   $('apodo').value = opciones.apodo || '';
   $('empezar').disabled = !lista;
   $('crearSala').disabled = !lista || !!salaInfo;
-  $('entrarSala').hidden = !salaInfo;
+  const equipos = salaInfo && (salaInfo.tam || 1) > 1;
+  $('entrarSala').hidden = !salaInfo || equipos;
   $('entrarSala').disabled = !lista;
   $('salaInfo').hidden = !(linea && salaInfo);
-  if (salaInfo) $('salaInfo').textContent = `Sala ${salaInfo.codigo}, creada por ${salaInfo.anfitrion}. Rango ${salaInfo.rango} (${G.RANGOS[salaInfo.rango].nombre}), ${salaInfo.reloj ? 'con' : 'sin'} reloj de 40 segundos. Coloca tu flota y pulsa Entrar.`;
+  const eqs = $('equiposSala');
+  eqs.hidden = !(linea && equipos);
+  if (salaInfo) {
+    const seg = (salaInfo.tam || 1) > 1 ? 60 : 40;
+    const formato = (salaInfo.tam || 1) > 1 ? `${salaInfo.tam} contra ${salaInfo.tam}, ` : '';
+    $('salaInfo').textContent = `Sala ${salaInfo.codigo}, creada por ${salaInfo.anfitrion}. ${formato}rango ${salaInfo.rango} (${G.RANGOS[salaInfo.rango].nombre}), ${salaInfo.reloj ? `con reloj de ${seg} segundos` : 'sin reloj'}. `
+      + (equipos ? 'Escoge tu equipo. Si eres el primero de tu equipo, coloca la flota antes de entrar; si no, tu equipo usa la flota que ya colocaron.' : 'Coloca tu flota y pulsa Entrar.');
+  }
+  if (equipos) {
+    eqs.innerHTML = (salaInfo.equipos || []).map(q => {
+      const quien = q.miembros.length ? q.miembros.map(esc).join(', ') : 'nadie todavía';
+      const lleno = q.libres <= 0;
+      const necesita = !q.tiene_flota && !lista;
+      return `<div class="propuesta"><span><b>Equipo ${q.lado}</b>: ${quien}${lleno ? ' (completo)' : ` · ${q.libres} ${q.libres === 1 ? 'puesto libre' : 'puestos libres'}`}</span>`
+        + `<button class="btn pri" type="button" data-lado="${q.lado}" ${lleno || necesita ? 'disabled' : ''}>Entrar al equipo ${q.lado}</button></div>`;
+    }).join('');
+  }
   const faltan = G.FLOTA.filter(f => !prepFlota.some(b => b.id === f.id)).map(f => f.nombre.toLowerCase());
-  $('faltan').textContent = lista ? '' : `Antes de empezar, coloca: ${faltan.join(', ')}.`;
+  $('faltan').textContent = lista || (equipos && (salaInfo.equipos || []).some(q => q.tiene_flota && q.libres > 0)) ? '' : `Antes de empezar, coloca: ${faltan.join(', ')}.`;
 }
 
 function puntoDe(svg, e) {
@@ -326,6 +345,7 @@ $('empezar').addEventListener('click', () => {
 });
 
 // ---------- partida en línea ----------
+$('opTam').addEventListener('change', e => { opciones.tam = +e.target.value; guardarOpciones(); });
 $('opModo').addEventListener('change', e => { opciones.modo = e.target.value; guardarOpciones(); $('prepError').textContent = ''; renderPrep(); });
 $('apodo').addEventListener('input', e => { opciones.apodo = e.target.value; guardarOpciones(); });
 $('codigoSala').addEventListener('input', () => { if (salaInfo) { salaInfo = null; renderPrep(); } });
@@ -341,7 +361,7 @@ $('crearSala').addEventListener('click', async () => {
   if (!apodo || ocupado) return;
   $('prepError').textContent = ''; ocupado = true; $('crearSala').disabled = true;
   try {
-    const r = await rpc('br_crear_sala', { p_apodo: apodo, p_rango: opciones.rango, p_reloj: !!opciones.reloj, p_flota: limpiaFlota(prepFlota) });
+    const r = await rpc('br_crear_sala', { p_apodo: apodo, p_rango: opciones.rango, p_reloj: !!opciones.reloj, p_flota: limpiaFlota(prepFlota), p_tam: opciones.tam || 1 });
     sala = { codigo: r.codigo, token: r.token }; guardarSala();
     await entrarEnLinea();
   } catch (e) { errorPrep(e); } finally { ocupado = false; if (!S) renderPrep(); }
@@ -352,28 +372,39 @@ $('buscarSala').addEventListener('click', async () => {
   if (!/^[A-Z]{4}$/.test(c)) { $('prepError').textContent = 'El código tiene 4 letras.'; return; }
   try {
     const i = await rpc('br_info_sala', { p_codigo: c });
-    if (i.estado !== 'esperando') throw new Error('Esa sala ya tiene dos jugadores.');
+    if (i.estado !== 'esperando') throw new Error((i.tam || 1) > 1 ? 'Esa sala ya está llena.' : 'Esa sala ya tiene dos jugadores.');
     salaInfo = i;
   } catch (e) { salaInfo = null; errorPrep(e); }
   renderPrep();
 });
-$('entrarSala').addEventListener('click', async () => {
+async function unirse(lado) {
   const apodo = apodoValido();
   if (!apodo || !salaInfo || ocupado) return;
   $('prepError').textContent = ''; ocupado = true; $('entrarSala').disabled = true;
+  const eq = lado ? (salaInfo.equipos || []).find(q => q.lado === lado) : null;
+  const conFlota = !eq || !eq.tiene_flota;
   try {
-    const r = await rpc('br_unirse', { p_codigo: salaInfo.codigo, p_apodo: apodo, p_flota: limpiaFlota(prepFlota) });
+    const args = { p_codigo: salaInfo.codigo, p_apodo: apodo, p_flota: conFlota ? limpiaFlota(prepFlota) : null };
+    if (lado) args.p_lado = lado;
+    const r = await rpc('br_unirse', args);
     sala = { codigo: r.codigo, token: r.token }; guardarSala(); salaInfo = null;
     await entrarEnLinea();
-  } catch (e) { errorPrep(e); } finally { ocupado = false; if (!S) renderPrep(); }
-});
+  } catch (e) {
+    errorPrep(e);
+    try { if (salaInfo) salaInfo = await rpc('br_info_sala', { p_codigo: salaInfo.codigo }); } catch {}
+  } finally { ocupado = false; if (!S) renderPrep(); }
+}
+$('entrarSala').addEventListener('click', () => unirse(null));
+$('equiposSala').addEventListener('click', e => { const b = e.target.closest('button[data-lado]'); if (b) unirse(+b.dataset.lado); });
 
-function textoEvento(ev, miLado, rival) {
+function textoEvento(ev, miLado, rival, miApodo, tam) {
   const yo = ev.lado === miLado;
-  if (ev.tipo === 'pasar') return yo ? 'Pasaste el turno.' : `${rival} pasó el turno.`;
-  if (ev.tipo === 'tiempo') return yo ? 'Se acabó tu tiempo y pasó el turno.' : `Se acabó el tiempo de ${rival} y pasó el turno.`;
-  if (ev.tipo === 'sonar') return G.resumenSonar({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
-  return G.resumenDisparo({ tipo: ev.tipo, ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival });
+  const sujeto = yo && ev.datos?.por && ev.datos.por !== miApodo ? ev.datos.por : null;
+  if (ev.tipo === 'frase') return `${ev.datos?.apodo || '?'}: ${G.FRASES[ev.datos?.frase] || ''}`;
+  if (ev.tipo === 'pasar') return sujeto ? `${sujeto} pasó el turno del equipo.` : yo ? 'Pasaste el turno.' : `${rival} pasó el turno.`;
+  if (ev.tipo === 'tiempo') return yo ? ((tam || 1) > 1 ? 'Se acabó el tiempo de tu equipo y pasó el turno.' : 'Se acabó tu tiempo y pasó el turno.') : `Se acabó el tiempo de ${rival} y pasó el turno.`;
+  if (ev.tipo === 'sonar') return G.resumenSonar({ ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival, sujeto });
+  return G.resumenDisparo({ tipo: ev.tipo, ...ev.datos, lado: yo ? 'jugador' : 'maquina', otro: rival, sujeto });
 }
 
 function desdeServidor(E) {
@@ -388,7 +419,11 @@ function desdeServidor(E) {
     lados: { jugador: lado(E.yo), maquina: riv },
     ultimo: { jugador: E.yo?.ultimo || null, maquina: E.rival?.ultimo || null },
     rivalNombre: E.rival?.apodo || null,
-    log: E.eventos.map(ev => ({ lado: ev.lado === E.lado ? 'jugador' : 'maquina', texto: textoEvento(ev, E.lado, rival) })),
+    tam: E.tam || 1, miApodo: E.apodo, puesto: E.puesto, miLado: E.lado,
+    miembros: E.miembros || {}, capitan: E.capitan, soyCapitan: !!E.soy_capitan, propuestas: E.propuestas || [],
+    segTurno: E.segundos_turno || 40,
+    chat: E.eventos.filter(ev => ev.tipo === 'frase').map(ev => textoEvento(ev, E.lado, rival)),
+    log: E.eventos.filter(ev => ev.tipo !== 'frase').map(ev => ({ lado: ev.lado === E.lado ? 'jugador' : 'maquina', texto: textoEvento(ev, E.lado, rival, E.apodo, E.tam) })),
   };
 }
 
@@ -424,12 +459,22 @@ async function refrescar(forzar) {
   S = desdeServidor(E);
   if (antes) {
     for (const ev of E.eventos) {
-      if (ev.id <= ultimoEvento || ev.lado === E.lado) continue;
-      msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival');
+      if (ev.id <= ultimoEvento || ev.tipo === 'frase') continue;
+      if (ev.lado === E.lado) {
+        // jugada de un compañero de equipo
+        if (ev.datos?.por && ev.datos.por !== E.apodo) {
+          msgs.jugador = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival', E.apodo, E.tam);
+          if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.radar = { ...ev.datos, lado: 'jugador' };
+        }
+        continue;
+      }
+      msgs.maquina = textoEvento(ev, E.lado, S.rivalNombre || 'Tu rival', E.apodo, E.tam);
       if (ev.tipo === 'disparo' || ev.tipo === 'torpedo') nuevos.mia = { ...ev.datos, lado: 'maquina' };
     }
-    if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
-  } else if (S.fase === 'esperando') msgs.jugador = 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
+    if (antes.fase === 'esperando' && S.fase === 'jugando') msgs.jugador = S.tam > 1 ? `¡Ya están todos! ${textoCapitan()}` : `${S.rivalNombre} entró a la sala. Empiezas tú: escribe tu primera recta.`;
+    else if (S.tam > 1 && S.fase === 'jugando' && antes.turno !== 'jugador' && S.turno === 'jugador') msgs.jugador = textoCapitan();
+  } else if (S.fase === 'esperando') msgs.jugador = S.tam > 1 ? 'Comparte el código de la sala. La partida empieza cuando estén todos.' : 'Comparte el código de la sala con tu rival. La partida empieza cuando entre.';
+  else if (S.tam > 1 && S.fase === 'jugando') msgs.jugador = S.turno === 'jugador' ? textoCapitan() : `Ahora juega ${S.rivalNombre}.`;
   else if (S.fase === 'jugando' && E.eventos.length === 0) msgs.jugador = S.turno === 'jugador' ? 'Empiezas tú: escribe tu primera recta.' : `Entraste a la sala de ${S.rivalNombre}. Empieza ${S.rivalNombre}.`;
   ultimoEvento = ultimoId; versionVista = E.version;
   renderJuego(!antes || forzar);
@@ -445,6 +490,13 @@ function salirDeSala() {
 
 // ---------- pantalla de juego ----------
 const miTurno = () => S && S.fase === 'jugando' && S.turno === 'jugador';
+// En equipos solo dispara el capitán del turno; los demás le proponen rectas.
+const enEquipo = () => enLineaAhora() && S.tam > 1;
+const puedoDisparar = () => miTurno() && (!enEquipo() || S.soyCapitan);
+const proponiendo = () => miTurno() && enEquipo() && !S.soyCapitan;
+const nombreCapitan = () => S.miembros?.[S.miLado]?.[(S.capitan || 1) - 1] || '?';
+const textoCapitan = () => S.soyCapitan ? 'Te toca ser capitán: escoge una recta de tu equipo o escribe la tuya, y dispara.'
+  : `Turno de tu equipo. Capitán: ${nombreCapitan()}. Escribe una recta y proponla.`;
 
 function numW(id, frac, nombre) {
   const v = esc(ui.c[id + 'n'] ?? ''), d = esc(ui.c[id + 'd'] ?? '1');
@@ -499,7 +551,7 @@ function actualizar() {
   const p = previa();
   const r = p.r;
   let txt = '', puede = false;
-  if (!miTurno()) txt = S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? 'Cuando entre tu rival, podrás disparar.' : '';
+  if (!miTurno()) txt = S.fase === 'jugando' ? `${nombreRival()} está apuntando…` : S.fase === 'esperando' ? (enEquipo() ? 'Cuando estén todos, empieza la partida.' : 'Cuando entre tu rival, podrás disparar.') : '';
   else if (r.error && !r.lineas?.length) txt = `<span class="error">${esc(r.error)}</span>`;
   else if (r.error) txt = `<span class="error">${esc(r.error)}</span>`;
   else if (ui.torpedo) {
@@ -519,11 +571,14 @@ function actualizar() {
     else puede = true;
   }
   $('costo').innerHTML = txt;
+  if (proponiendo() && puede) txt += ` Propónsela a ${esc(nombreCapitan())}, que es quien dispara en este turno.`;
+  if (proponiendo() && !puede && r && !r.error && r.lineas?.length && !ui.torpedo) { puede = true; txt += ' Igual puedes proponerla.'; }
+  $('costo').innerHTML = txt;
   $('disparar').disabled = !puede;
-  $('disparar').textContent = ui.torpedo ? 'Lanzar torpedo' : 'Disparar';
-  $('pasar').disabled = !miTurno();
+  $('disparar').textContent = ui.torpedo ? 'Lanzar torpedo' : proponiendo() ? 'Proponer esta recta' : 'Disparar';
+  $('pasar').disabled = !puedoDisparar();
   const so = $('sonar');
-  so.disabled = !(miTurno() && !ui.torpedo && !ui.rafaga && r && !r.error && r.lineas?.length === 1 && !r.lineas[0].v && L.cartas > 0 && L.energia >= G.PODERES.sonar.costo);
+  so.disabled = !(puedoDisparar() && !ui.torpedo && !ui.rafaga && r && !r.error && r.lineas?.length === 1 && !r.lineas[0].v && L.cartas > 0 && L.energia >= G.PODERES.sonar.costo);
   const me = $('mEco'); if (me) me.textContent = r?.lineas?.[0] && !r.lineas[0].v ? G.fmtFr(r.lineas[0].m) : 'm';
   // energía
   const gasta = puede ? (ui.torpedo ? G.PODERES.torpedo.costo : R.ayuda === 'nada' ? 0 : p.c) : 0;
@@ -550,11 +605,12 @@ function renderJuego(completo) {
   const L = S.lados.jugador, M = S.lados.maquina, R = RANGO();
   if (completo) renderEcu();
   const rival = nombreRival();
-  $('turno').textContent = S.fase === 'esperando' ? 'Esperando a tu rival' : S.fase !== 'jugando' ? 'Partida terminada' : miTurno() ? `Tu turno · ronda ${S.ronda}` : `Turno de ${rival}…`;
+  $('turno').textContent = S.fase === 'esperando' ? (enEquipo() ? 'Esperando a los demás jugadores' : 'Esperando a tu rival') : S.fase !== 'jugando' ? 'Partida terminada'
+    : miTurno() ? (enEquipo() ? (S.soyCapitan ? `Eres el capitán · ronda ${S.ronda}` : `Turno de tu equipo · capitán: ${nombreCapitan()}`) : `Tu turno · ronda ${S.ronda}`) : `Turno de ${rival}…`;
   const bn = $('salaBanner');
   bn.hidden = !enLineaAhora();
   if (enLineaAhora()) bn.innerHTML = `Sala <b>${esc(S.codigo)}</b> ${S.fase === 'esperando'
-    ? '· Pásale este código a tu rival para que entre. <button class="btn" type="button" id="copiar">Copiar código</button>'
+    ? (enEquipo() ? ((f) => `· ${S.tam} contra ${S.tam}. ${f === 1 ? 'Falta 1 jugador' : `Faltan ${f} jugadores`}. Pásales este código.`)(2 * S.tam - [1, 2].reduce((a, l) => a + (S.miembros[l]?.length || 0), 0)) : '· Pásale este código a tu rival para que entre.') + ' <button class="btn" type="button" id="copiar">Copiar código</button>'
     : `· contra ${esc(rival)}`}`;
   $('titMia').textContent = `Tu tablero (donde dispara ${enLineaAhora() ? rival : 'la máquina'})`;
   $('turno').classList.toggle('maq', S.turno === 'maquina' && S.fase === 'jugando');
@@ -563,15 +619,15 @@ function renderJuego(completo) {
   rf.hidden = !(pod.includes('rafaga') && (L.cartas > 0 || ui.rafaga)) || ui.torpedo;
   rf.textContent = ui.rafaga ? 'Quitar la ráfaga' : 'Ráfaga paralela';
   rf.disabled = !miTurno();
-  $('sonar').hidden = !(pod.includes('sonar') && L.cartas > 0) || ui.torpedo || ui.rafaga;
+  $('sonar').hidden = !(pod.includes('sonar') && L.cartas > 0) || ui.torpedo || ui.rafaga || proponiendo();
   $('sonar').textContent = `Sonar con esta recta (${G.PODERES.sonar.costo})`;
   const tp = $('torpedo');
-  tp.hidden = !(pod.includes('torpedo') && (L.cartas > 0 || ui.torpedo)) || ui.rafaga;
+  tp.hidden = !(pod.includes('torpedo') && (L.cartas > 0 || ui.torpedo)) || ui.rafaga || proponiendo();
   tp.textContent = ui.torpedo ? 'Volver a disparar rectas' : `Torpedo de cruce (${G.PODERES.torpedo.costo})`;
-  tp.disabled = !miTurno();
+  tp.disabled = !puedoDisparar();
   $('cartasInfo').hidden = !R.cartas;
   $('cartasInfo').textContent = `Cartas de poder: ${L.cartas}. Ganas una cada vez que hundes un barco.${pod.includes('sonar') ? ' El sonar y el torpedo no gastan tu turno.' : ''}`;
-  $('predCampo').hidden = !R.bono || ui.torpedo;
+  $('predCampo').hidden = !R.bono || ui.torpedo || proponiendo();
   if (completo) $('prediccion').value = '';
   const infs = L.informes || [];
   $('informes').hidden = !infs.length;
@@ -587,7 +643,56 @@ function renderJuego(completo) {
   dibujar($('miflota'), { N: S.N, marcas: L.marcas, barcos: L.flota, ultimo: S.ultimo.maquina || [], animar: nuevos.mia });
   nuevos.mia = null;
   $('log').innerHTML = S.log.slice().reverse().slice(0, 40).map(e => `<li class="${e.lado}">${esc(e.texto)}</li>`).join('');
+  renderEquipo();
   actualizar();
+}
+
+function renderEquipo() {
+  const eq = enEquipo();
+  $('equipoPanel').hidden = !eq;
+  if (!eq) return;
+  const mios = S.miembros[S.miLado] || [], suyos = S.miembros[3 - S.miLado] || [];
+  const cap = S.fase === 'jugando' && S.turno === 'jugador' ? S.capitan : null;
+  const nombre = (a, i) => `${esc(a)}${a === S.miApodo ? ' (tú)' : ''}${cap === i + 1 ? ' · <b>capitán de este turno</b>' : ''}`;
+  $('equipoInfo').innerHTML = `<b>Tu equipo</b>: ${mios.map(nombre).join(', ') || 'solo tú'}.<br><b>${esc(S.rivalNombre || 'Equipo rival')}</b>: ${suyos.map(esc).join(', ') || 'nadie todavía'}.`
+    + (S.fase === 'jugando' ? '<br>El capitán cambia cada turno de tu equipo.' : '');
+  const props = S.turno === 'jugador' && S.fase === 'jugando' ? S.propuestas : [];
+  $('propuestas').innerHTML = props.length ? `<h3>Rectas propuestas</h3>` + props.map(p => {
+    const recta = p.lineas.map(l => G.fmtRecta(l)).join(' y ');
+    const escrita = p.texto && p.lineas.length === 1 ? `${esc(p.texto)}, o sea ${esc(recta)}` : esc(recta);
+    const costo = p.costo != null ? ` · cuesta ${p.costo}` : '';
+    const boton = S.soyCapitan ? `<button class="btn pri" type="button" data-prop="${p.puesto}">Disparar esta</button>` : '';
+    return `<div class="propuesta"><span><b>${esc(p.apodo)}</b>: ${escrita}${costo}</span>${boton}</div>`;
+  }).join('') : (miTurno() ? `<p style="color:var(--soft)">${S.soyCapitan ? 'Todavía nadie te propone una recta. Puedes esperar o disparar la tuya.' : 'Tu propuesta le aparece al capitán.'}</p>` : '');
+  $('frases').innerHTML = G.FRASES.map((f, i) => `<button type="button" data-frase="${i}">${esc(f)}</button>`).join('');
+  $('chat').innerHTML = S.chat.slice().reverse().slice(0, 12).map(t => `<li>${esc(t)}</li>`).join('');
+}
+
+async function proponer() {
+  const r = leer();
+  if (r.error || !r.lineas || ui.torpedo) return;
+  ocupado = true; $('disparar').disabled = true;
+  try {
+    await rpc('br_proponer', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: r.lineas, p_texto: r.texto || null });
+    msgs.jugador = `Le propusiste ${r.lineas.map(l => G.fmtRecta(l)).join(' y ')} a ${nombreCapitan()}. Puedes cambiarla cuando quieras: vale la última.`;
+    await refrescar(true);
+  } catch (e) { $('costo').textContent = e.message; }
+  finally { ocupado = false; if (S) actualizar(); }
+}
+
+async function dispararLineas(lineas, texto) {
+  const R = RANGO();
+  const pt = ($('prediccion').value || '').trim();
+  const prediccion = R.bono && /^\d{1,2}$/.test(pt) ? +pt : null;
+  ocupado = true; $('disparar').disabled = true;
+  try {
+    const res = await rpc('br_disparar', { p_codigo: sala.codigo, p_token: sala.token, p_lineas: lineas, p_prediccion: prediccion, p_texto: texto || null });
+    msgs.jugador = explicar({ ...res, tipo: 'disparo', texto, lado: 'jugador' }); msgs.maquina = '';
+    nuevos.radar = { ...res, lado: 'jugador' };
+    ui.rafaga = false;
+    await refrescar(true);
+  } catch (e) { $('costo').textContent = e.message; }
+  finally { ocupado = false; if (S) actualizar(); }
 }
 
 function explicar(res) {
@@ -598,6 +703,7 @@ function explicar(res) {
 
 async function jugadorDispara() {
   if (!miTurno() || ocupado) return;
+  if (proponiendo()) return proponer();
   const r = leer();
   if (r.error || !r.lineas) return;
   const R = RANGO();
@@ -654,7 +760,7 @@ async function jugadorTorpedo(r) {
 }
 
 async function jugadorSonar() {
-  if (!miTurno() || ocupado) return;
+  if (!puedoDisparar() || ocupado) return;
   const r = leer();
   if (r.error || !r.lineas || r.lineas.length !== 1) return;
   let res;
@@ -674,7 +780,7 @@ async function jugadorSonar() {
 }
 
 async function jugadorPasa(porTiempo) {
-  if (!miTurno() || ocupado) return;
+  if (!puedoDisparar() || ocupado) return;
   if (enLineaAhora()) {
     if (porTiempo) return; // el servidor pasa el turno solo
     ocupado = true;
@@ -801,6 +907,20 @@ $('rafaga').addEventListener('click', () => {
 });
 $('torpedo').addEventListener('click', () => { ui.torpedo = !ui.torpedo; ui.rafaga = false; renderJuego(true); });
 $('sonar').addEventListener('click', jugadorSonar);
+$('propuestas').addEventListener('click', e => {
+  const b = e.target.closest('button[data-prop]');
+  if (!b || !puedoDisparar() || ocupado) return;
+  const p = S.propuestas.find(q => q.puesto === +b.dataset.prop);
+  if (p) dispararLineas(p.lineas, p.texto);
+});
+let fraseHasta = 0;
+$('frases').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-frase]');
+  if (!b || !sala || Date.now() < fraseHasta) return;
+  fraseHasta = Date.now() + 2000;
+  try { await rpc('br_frase', { p_codigo: sala.codigo, p_token: sala.token, p_frase: +b.dataset.frase }); await refrescar(true); }
+  catch (e2) { $('costo').textContent = e2.message; }
+});
 $('radar').addEventListener('click', e => {
   if (!S) return;
   const p = puntoDe($('radar'), e);

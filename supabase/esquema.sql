@@ -8,9 +8,13 @@
 -- en el servidor, revisan turno y energía, y devuelven tocado, agua o eco. La flota rival solo se
 -- revela cuando un barco se hunde o cuando termina la partida.
 
-drop table if exists br_eventos, br_jugadores, br_salas cascade;
+drop table if exists br_propuestas, br_miembros, br_eventos, br_jugadores, br_salas cascade;
 drop function if exists br_disparar(text, uuid, jsonb);
 drop function if exists br_disparar(text, uuid, jsonb, int, text);
+drop function if exists br_crear_sala(text, int, boolean, jsonb);
+drop function if exists br_unirse(text, text, jsonb);
+drop function if exists br_resolver(text, int, jsonb, int, text, jsonb, int, int, text);
+drop function if exists br_yo(text, uuid);
 
 create table br_salas (
   codigo      text primary key,
@@ -22,14 +26,16 @@ create table br_salas (
   ronda       int not null default 0,
   ganador     int,
   version     int not null default 0,
+  tam         int not null default 1 check (tam between 1 and 3),  -- jugadores por equipo: 1 es el 1 contra 1
   creada      timestamptz not null default now()
 );
 
+-- Un renglón por lado (jugador en el 1 contra 1, equipo en el modo equipos): flota, energía y cartas compartidas.
 create table br_jugadores (
   codigo   text not null references br_salas on delete cascade,
   lado     int  not null check (lado in (1,2)),
-  token    uuid not null default gen_random_uuid(),
-  apodo    text not null,
+  apodo    text not null,                -- el apodo del jugador, o "Equipo de <apodo>"
+  turnos   int not null default 0,       -- turnos que ha tenido este lado: decide quién es el capitán
   flota    jsonb not null,               -- [{id, celdas:[[x,y],...], golpes:[bool,...], hundido}]
   marcas   jsonb not null default '{}',  -- lo que el rival ya sabe de esta flota: {"x,y": "agua"|"tocado"|"eco"|"hundido"}
   energia  int not null default 8,
@@ -39,16 +45,38 @@ create table br_jugadores (
   tocados  int not null default 0,
   ultimo   jsonb,
   informes jsonb not null default '[]',  -- informes del espía (rango 5): pares de rectas que se cruzan en un barco del rival
-  primary key (codigo, lado),
-  unique (token)
+  primary key (codigo, lado)
+);
+
+-- Las personas de cada lado. En el 1 contra 1 hay una por lado.
+create table br_miembros (
+  codigo  text not null references br_salas on delete cascade,
+  lado    int  not null check (lado in (1,2)),
+  puesto  int  not null check (puesto between 1 and 3),
+  token   uuid not null default gen_random_uuid() unique,
+  apodo   text not null,
+  primary key (codigo, lado, puesto)
+);
+
+-- Rectas que los miembros de un equipo le proponen al capitán del turno.
+create table br_propuestas (
+  codigo  text not null references br_salas on delete cascade,
+  lado    int  not null,
+  turno   int  not null,
+  puesto  int  not null,
+  lineas  jsonb not null,
+  texto   text,
+  creado  timestamptz not null default now(),
+  primary key (codigo, lado, turno, puesto)
 );
 
 create table br_eventos (
   id      bigserial primary key,
   codigo  text not null references br_salas on delete cascade,
   lado    int not null,
-  tipo    text not null,     -- disparo | pasar | tiempo
+  tipo    text not null,     -- disparo | torpedo | sonar | pasar | tiempo | frase
   datos   jsonb,
+  solo_lado int,             -- si no es nulo, solo lo ve ese lado (las frases del equipo)
   creado  timestamptz not null default now()
 );
 create index on br_eventos (codigo, id);
@@ -56,10 +84,12 @@ create index on br_eventos (codigo, id);
 alter table br_salas enable row level security;
 alter table br_jugadores enable row level security;
 alter table br_eventos enable row level security;
-revoke all on br_salas, br_jugadores, br_eventos from public;
+alter table br_miembros enable row level security;
+alter table br_propuestas enable row level security;
+revoke all on br_salas, br_jugadores, br_eventos, br_miembros, br_propuestas from public;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'revoke all on br_salas, br_jugadores, br_eventos from anon, authenticated';
+    execute 'revoke all on br_salas, br_jugadores, br_eventos, br_miembros, br_propuestas from anon, authenticated';
   end if;
 end $$;
 
@@ -217,94 +247,206 @@ begin
   update br_salas set turno = 3 - turno, turno_desde = now(), version = version + 1,
          ronda = ronda + case when turno = 2 then 1 else 0 end
    where codigo = p_codigo returning turno into nuevo;
-  update br_jugadores set energia = least(16, energia + 8) where codigo = p_codigo and lado = nuevo;
+  update br_jugadores set energia = least(16, energia + 8), turnos = turnos + 1 where codigo = p_codigo and lado = nuevo;
 end $$;
+
+-- Segundos por turno: 40 en el 1 contra 1, 60 en equipos (hay que proponer y escoger).
+create or replace function br_segundos(p_tam int) returns int language sql immutable as $$
+  select case when p_tam > 1 then 60 else 40 end $$;
+
+-- Puesto del capitán de un lado en su turno actual: rota en cada turno del equipo.
+create or replace function br_capitan(p_turnos int, p_tam int) returns int language sql immutable as $$
+  select ((greatest(p_turnos, 1) - 1) % p_tam) + 1 $$;
+
+create or replace function br_frases() returns text[] language sql immutable as $$
+  select array['Esa sale muy cara', 'Prueba con pendiente negativa', 'Prueba con pendiente positiva',
+               'Busquemos una recta empinada', 'Ahí ya disparamos', '¡Buena! Dispara esa',
+               'Usemos una carta', 'Guardemos energía'] $$;
 
 -- Si el turno pasó de 40 segundos (y la sala tiene reloj), lo pasa.
 create or replace function br_aplicar_tiempo(p_codigo text) returns void language plpgsql as $$
 declare s br_salas;
 begin
   select * into s from br_salas where codigo = p_codigo for update;
-  if s.estado = 'jugando' and s.reloj and now() > s.turno_desde + interval '41 seconds' then
+  if s.estado = 'jugando' and s.reloj and now() > s.turno_desde + make_interval(secs => br_segundos(s.tam) + 1) then
     insert into br_eventos (codigo, lado, tipo) values (p_codigo, s.turno, 'tiempo');
     perform br_cambiar_turno(p_codigo);
   end if;
 end $$;
 
-create or replace function br_yo(p_codigo text, p_token uuid) returns br_jugadores language plpgsql as $$
-declare j br_jugadores;
+create or replace function br_miembro(p_codigo text, p_token uuid) returns br_miembros language plpgsql as $$
+declare m br_miembros;
 begin
-  select * into j from br_jugadores where codigo = upper(p_codigo) and token = p_token;
+  select * into m from br_miembros where codigo = upper(p_codigo) and token = p_token;
   if not found then raise exception 'No encontré tu lugar en esa sala.'; end if;
+  return m;
+end $$;
+
+-- El lado (jugador o equipo) de quien tiene ese token.
+create or replace function br_yo(p_codigo text, p_token uuid) returns br_jugadores language plpgsql as $$
+declare m br_miembros; j br_jugadores;
+begin
+  m := br_miembro(p_codigo, p_token);
+  select * into j from br_jugadores where codigo = m.codigo and lado = m.lado;
   return j;
 end $$;
 
 -- ---------- funciones que llama el navegador ----------
 
--- Lo público de una sala, para quien va a entrar: rango, reloj y si está libre.
+-- Lo público de una sala, para quien va a entrar: rango, reloj, formato y puestos libres.
 create or replace function br_info_sala(p_codigo text) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare s br_salas; a text;
+declare s br_salas; a text; eq jsonb;
 begin
   select * into s from br_salas where codigo = upper(btrim(p_codigo));
   if not found then raise exception 'No hay ninguna sala con el código %.', upper(btrim(p_codigo)); end if;
-  select apodo into a from br_jugadores where codigo = s.codigo and lado = 1;
-  return jsonb_build_object('codigo', s.codigo, 'rango', s.rango, 'reloj', s.reloj, 'estado', s.estado, 'anfitrion', a);
+  select apodo into a from br_miembros where codigo = s.codigo and lado = 1 and puesto = 1;
+  select jsonb_agg(jsonb_build_object('lado', l, 'nombre', (select apodo from br_jugadores where codigo = s.codigo and lado = l),
+           'miembros', coalesce((select jsonb_agg(apodo order by puesto) from br_miembros where codigo = s.codigo and lado = l), '[]'),
+           'libres', s.tam - (select count(*) from br_miembros where codigo = s.codigo and lado = l),
+           'tiene_flota', exists (select 1 from br_jugadores where codigo = s.codigo and lado = l)) order by l)
+    into eq from generate_series(1, 2) l;
+  return jsonb_build_object('codigo', s.codigo, 'rango', s.rango, 'reloj', s.reloj, 'estado', s.estado, 'anfitrion', a,
+                            'tam', s.tam, 'equipos', eq);
 end $$;
 
-create or replace function br_crear_sala(p_apodo text, p_rango int, p_reloj boolean, p_flota jsonb) returns jsonb
+create or replace function br_crear_sala(p_apodo text, p_rango int, p_reloj boolean, p_flota jsonb, p_tam int default 1) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare c text; t uuid; fl jsonb;
+declare c text; t uuid; fl jsonb; ap text;
 begin
   if p_rango not between 1 and 5 then raise exception 'El rango va de 1 a 5.'; end if;
+  if coalesce(p_tam, 1) not between 1 and 3 then raise exception 'Los equipos son de 1, 2 o 3 personas.'; end if;
   delete from br_salas where creada < now() - interval '1 day';
   fl := br_validar_flota(p_flota, br_n(p_rango));
+  ap := br_apodo(p_apodo);
   c := br_codigo_nuevo();
-  insert into br_salas (codigo, rango, reloj) values (c, p_rango, coalesce(p_reloj, true));
-  insert into br_jugadores (codigo, lado, apodo, flota) values (c, 1, br_apodo(p_apodo), fl) returning token into t;
-  return jsonb_build_object('codigo', c, 'token', t, 'lado', 1);
+  insert into br_salas (codigo, rango, reloj, tam) values (c, p_rango, coalesce(p_reloj, true), coalesce(p_tam, 1));
+  insert into br_jugadores (codigo, lado, apodo, flota)
+    values (c, 1, case when coalesce(p_tam, 1) > 1 then 'Equipo de ' || ap else ap end, fl);
+  insert into br_miembros (codigo, lado, puesto, apodo) values (c, 1, 1, ap) returning token into t;
+  return jsonb_build_object('codigo', c, 'token', t, 'lado', 1, 'puesto', 1);
 end $$;
 
-create or replace function br_unirse(p_codigo text, p_apodo text, p_flota jsonb) returns jsonb
+-- Entra a una sala. En el modo equipos, p_lado escoge equipo; quien entra primero a un equipo pone su flota.
+create or replace function br_unirse(p_codigo text, p_apodo text, p_flota jsonb default null, p_lado int default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare s br_salas; t uuid; fl jsonb;
+declare s br_salas; t uuid; fl jsonb; l int; n int; ap text; total int;
 begin
   select * into s from br_salas where codigo = upper(btrim(p_codigo)) for update;
   if not found then raise exception 'No hay ninguna sala con el código %.', upper(btrim(p_codigo)); end if;
-  if s.estado <> 'esperando' then raise exception 'Esa sala ya tiene dos jugadores.'; end if;
-  fl := br_validar_flota(p_flota, br_n(s.rango));
-  insert into br_jugadores (codigo, lado, apodo, flota) values (s.codigo, 2, br_apodo(p_apodo), fl) returning token into t;
-  update br_salas set estado = 'jugando', turno = 1, turno_desde = now(), ronda = 1, version = version + 1 where codigo = s.codigo;
-  update br_jugadores set energia = 16 where codigo = s.codigo and lado = 1;
-  return jsonb_build_object('codigo', s.codigo, 'token', t, 'lado', 2);
+  if s.estado <> 'esperando' then raise exception 'Esa sala ya está llena.'; end if;
+  ap := br_apodo(p_apodo);
+  if s.tam = 1 then l := 2;
+  elsif p_lado in (1, 2) then l := p_lado;
+  else
+    select g into l from generate_series(1, 2) g
+     order by (select count(*) from br_miembros where codigo = s.codigo and lado = g), g limit 1;
+  end if;
+  select count(*) into n from br_miembros where codigo = s.codigo and lado = l;
+  if n >= s.tam then raise exception 'Ese equipo ya está completo.'; end if;
+  if exists (select 1 from br_miembros where codigo = s.codigo and lower(apodo) = lower(ap)) then
+    raise exception 'Ya hay alguien con ese apodo en la sala. Escoge otro.';
+  end if;
+  if not exists (select 1 from br_jugadores where codigo = s.codigo and lado = l) then
+    if p_flota is null then raise exception 'Eres el primero de tu equipo: coloca la flota antes de entrar.'; end if;
+    fl := br_validar_flota(p_flota, br_n(s.rango));
+    insert into br_jugadores (codigo, lado, apodo, flota)
+      values (s.codigo, l, case when s.tam > 1 then 'Equipo de ' || ap else ap end, fl);
+  end if;
+  insert into br_miembros (codigo, lado, puesto, apodo) values (s.codigo, l, n + 1, ap) returning token into t;
+  select count(*) into total from br_miembros where codigo = s.codigo;
+  if total = 2 * s.tam then
+    update br_salas set estado = 'jugando', turno = 1, turno_desde = now(), ronda = 1, version = version + 1 where codigo = s.codigo;
+    update br_jugadores set energia = 16, turnos = 1 where codigo = s.codigo and lado = 1;
+  else
+    update br_salas set version = version + 1 where codigo = s.codigo;
+  end if;
+  return jsonb_build_object('codigo', s.codigo, 'token', t, 'lado', l, 'puesto', n + 1);
 end $$;
 
 create or replace function br_estado(p_codigo text, p_token uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare yo br_jugadores; ri br_jugadores; s br_salas; ev jsonb; hund jsonb;
+declare me br_miembros; yo br_jugadores; ri br_jugadores; s br_salas; ev jsonb; hund jsonb; cap int; props jsonb; miem jsonb;
 begin
-  yo := br_yo(p_codigo, p_token);
-  perform br_aplicar_tiempo(yo.codigo);
-  select * into s from br_salas where codigo = yo.codigo;
-  select * into yo from br_jugadores where codigo = yo.codigo and lado = yo.lado;
-  select * into ri from br_jugadores where codigo = yo.codigo and lado = 3 - yo.lado;
+  me := br_miembro(p_codigo, p_token);
+  perform br_aplicar_tiempo(me.codigo);
+  select * into s from br_salas where codigo = me.codigo;
+  select * into yo from br_jugadores where codigo = me.codigo and lado = me.lado;
+  select * into ri from br_jugadores where codigo = me.codigo and lado = 3 - me.lado;
   select coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'lado', e.lado, 'tipo', e.tipo, 'datos', e.datos) order by e.id), '[]')
-    into ev from (select * from br_eventos where codigo = yo.codigo order by id desc limit 40) e;
+    into ev from (select * from br_eventos where codigo = me.codigo and (solo_lado is null or solo_lado = me.lado)
+                   order by id desc limit 40) e;
   if ri.codigo is not null then
     select coalesce(jsonb_agg(b), '[]') into hund from jsonb_array_elements(ri.flota) b
      where s.estado = 'fin' or (b->>'hundido')::boolean;
   end if;
+  cap := br_capitan(coalesce(yo.turnos, 0), s.tam);
+  select coalesce(jsonb_agg(jsonb_build_object('puesto', p.puesto, 'apodo', m.apodo, 'lineas', p.lineas, 'texto', p.texto,
+           'costo', case when s.rango <= 4 then (select max(br_costo(e, br_n(s.rango))) from jsonb_array_elements(p.lineas) e) end)
+           order by p.creado), '[]')
+    into props from br_propuestas p join br_miembros m on m.codigo = p.codigo and m.lado = p.lado and m.puesto = p.puesto
+   where p.codigo = s.codigo and p.lado = me.lado and p.turno = yo.turnos and s.turno = me.lado;
+  select jsonb_build_object('1', coalesce((select jsonb_agg(apodo order by puesto) from br_miembros where codigo = s.codigo and lado = 1), '[]'),
+                            '2', coalesce((select jsonb_agg(apodo order by puesto) from br_miembros where codigo = s.codigo and lado = 2), '[]'))
+    into miem;
   return jsonb_build_object(
-    'codigo', s.codigo, 'rango', s.rango, 'reloj', s.reloj, 'estado', s.estado, 'version', s.version,
-    'lado', yo.lado, 'mi_turno', s.estado = 'jugando' and s.turno = yo.lado, 'ronda', s.ronda,
-    'segundos', case when s.estado = 'jugando' and s.reloj then greatest(0, 40 - floor(extract(epoch from now() - s.turno_desde))::int) end,
-    'ganador', case when s.ganador is null then null when s.ganador = yo.lado then 'yo' else 'rival' end,
-    'yo', jsonb_build_object('apodo', yo.apodo, 'flota', yo.flota, 'marcas', yo.marcas, 'energia', yo.energia,
+    'codigo', s.codigo, 'rango', s.rango, 'reloj', s.reloj, 'estado', s.estado, 'version', s.version, 'tam', s.tam,
+    'lado', me.lado, 'puesto', me.puesto, 'apodo', me.apodo, 'miembros', miem,
+    'capitan', case when yo.codigo is null then null else cap end,
+    'soy_capitan', s.estado = 'jugando' and s.turno = me.lado and cap = me.puesto,
+    'mi_turno', s.estado = 'jugando' and s.turno = me.lado, 'ronda', s.ronda,
+    'segundos', case when s.estado = 'jugando' and s.reloj then greatest(0, br_segundos(s.tam) - floor(extract(epoch from now() - s.turno_desde))::int) end,
+    'segundos_turno', br_segundos(s.tam),
+    'ganador', case when s.ganador is null then null when s.ganador = me.lado then 'yo' else 'rival' end,
+    'propuestas', props,
+    'yo', case when yo.codigo is null then null else jsonb_build_object('apodo', yo.apodo, 'flota', yo.flota, 'marcas', yo.marcas, 'energia', yo.energia,
           'cartas', yo.cartas, 'disparos', yo.disparos, 'gasto', yo.gasto, 'tocados', yo.tocados, 'ultimo', yo.ultimo,
-          'informes', yo.informes),
+          'informes', yo.informes) end,
     'rival', case when ri.codigo is null then null else jsonb_build_object('apodo', ri.apodo, 'barcos', hund, 'marcas', ri.marcas,
           'energia', ri.energia, 'cartas', ri.cartas, 'disparos', ri.disparos, 'gasto', ri.gasto, 'tocados', ri.tocados, 'ultimo', ri.ultimo) end,
     'eventos', ev);
+end $$;
+
+-- Un miembro del equipo le propone una recta al capitán del turno (una propuesta por persona y turno; la última vale).
+create or replace function br_proponer(p_codigo text, p_token uuid, p_lineas jsonb, p_texto text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me br_miembros; s br_salas; yo br_jugadores; l jsonb; lineas jsonb := '[]'; n int;
+begin
+  me := br_miembro(p_codigo, p_token);
+  perform br_aplicar_tiempo(me.codigo);
+  select * into s from br_salas where codigo = me.codigo for update;
+  if s.tam = 1 then raise exception 'Las propuestas son del modo equipos.'; end if;
+  if s.estado <> 'jugando' or s.turno <> me.lado then raise exception 'Solo se propone en el turno de tu equipo.'; end if;
+  select * into yo from br_jugadores where codigo = s.codigo and lado = me.lado;
+  n := br_n(s.rango);
+  if jsonb_typeof(p_lineas) <> 'array' or jsonb_array_length(p_lineas) not in (1, 2) then raise exception 'Propón una o dos rectas.'; end if;
+  for l in select * from jsonb_array_elements(p_lineas) loop
+    l := br_normalizar_recta(l, s.rango);
+    if br_costo(l, n) = 0 then raise exception 'Esa recta no toca ningún punto entero del tablero.'; end if;
+    lineas := lineas || jsonb_build_array(l);
+  end loop;
+  insert into br_propuestas (codigo, lado, turno, puesto, lineas, texto)
+    values (s.codigo, me.lado, yo.turnos, me.puesto, lineas, nullif(left(regexp_replace(btrim(coalesce(p_texto, '')), '\s+', ' ', 'g'), 40), ''))
+    on conflict (codigo, lado, turno, puesto) do update set lineas = excluded.lineas, texto = excluded.texto, creado = now();
+  update br_salas set version = version + 1 where codigo = s.codigo;
+  return jsonb_build_object('lineas', lineas);
+end $$;
+
+-- Frase ya escrita para el equipo: solo la ve tu equipo.
+create or replace function br_frase(p_codigo text, p_token uuid, p_frase int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me br_miembros;
+begin
+  me := br_miembro(p_codigo, p_token);
+  if p_frase is null or p_frase < 0 or p_frase >= array_length(br_frases(), 1) then raise exception 'Frase desconocida.'; end if;
+  if exists (select 1 from br_eventos where codigo = me.codigo and tipo = 'frase' and datos->>'apodo' = me.apodo
+              and creado > now() - interval '2 seconds') then
+    raise exception 'Espera un momento antes de mandar otra frase.';
+  end if;
+  insert into br_eventos (codigo, lado, tipo, datos, solo_lado)
+    values (me.codigo, me.lado, 'frase', jsonb_build_object('apodo', me.apodo, 'frase', p_frase), me.lado);
+  update br_salas set version = version + 1 where codigo = me.codigo;
+  return '{}'::jsonb;
 end $$;
 
 -- Informe del espía: dos rectas de pendiente entera que se cruzan en un punto de barco sin tocar de esa flota.
@@ -330,7 +472,7 @@ end $$;
 
 -- Pega en una lista de puntos [{x, y, incl}] de la flota rival y lleva las cuentas. Lo usan el disparo y el torpedo.
 create or replace function br_resolver(p_codigo text, p_lado int, p_puntos jsonb, p_costo int, p_tipo text,
-                                       p_lineas jsonb, p_cartas int, p_bono int, p_texto text) returns jsonb language plpgsql as $$
+                                       p_lineas jsonb, p_cartas int, p_bono int, p_texto text, p_por text) returns jsonb language plpgsql as $$
 declare
   s br_salas; ri br_jugadores; yo br_jugadores; p jsonb; px int; py int; incl boolean;
   fl jsonb; v_marcas jsonb; i int; j int; b jsonb; res text; puntos jsonb := '[]';
@@ -386,7 +528,7 @@ begin
    where codigo = p_codigo and lado = p_lado;
   insert into br_eventos (codigo, lado, tipo, datos)
     values (p_codigo, p_lado, p_tipo, jsonb_build_object('lineas', p_lineas, 'costo', p_costo, 'puntos', puntos,
-            'hundidos', hundidos, 'bono', p_bono, 'texto', p_texto));
+            'hundidos', hundidos, 'bono', p_bono, 'texto', p_texto, 'por', p_por));
   if gano then
     update br_salas set estado = 'fin', ganador = p_lado, version = version + 1 where codigo = p_codigo;
   elsif p_tipo = 'disparo' then
@@ -398,15 +540,18 @@ begin
 end $$;
 
 -- Revisa que sea tu turno y bloquea la sala. Devuelve la sala.
+-- Revisa que sea el turno de tu lado y que tú seas quien dispara (el capitán, en equipos). Bloquea la sala.
 create or replace function br_mi_turno(p_codigo text, p_token uuid) returns br_salas language plpgsql as $$
-declare yo br_jugadores; s br_salas;
+declare me br_miembros; yo br_jugadores; s br_salas;
 begin
-  yo := br_yo(p_codigo, p_token);
-  perform br_aplicar_tiempo(yo.codigo);
-  select * into s from br_salas where codigo = yo.codigo for update;
+  me := br_miembro(p_codigo, p_token);
+  perform br_aplicar_tiempo(me.codigo);
+  select * into s from br_salas where codigo = me.codigo for update;
   if s.estado <> 'jugando' then raise exception 'La partida no está en juego.'; end if;
-  if s.turno <> yo.lado then raise exception 'No es tu turno.'; end if;
+  if s.turno <> me.lado then raise exception 'No es tu turno.'; end if;
   perform 1 from br_jugadores where codigo = s.codigo for update;
+  select * into yo from br_jugadores where codigo = s.codigo and lado = me.lado;
+  if br_capitan(yo.turnos, s.tam) <> me.puesto then raise exception 'En este turno dispara el capitán. Tú puedes proponerle una recta.'; end if;
   return s;
 end $$;
 
@@ -439,7 +584,7 @@ begin
       from jsonb_array_elements(lineas) e, lateral br_puntos(e, n) pp group by pp.x, pp.y) q;
   txt := nullif(left(regexp_replace(btrim(coalesce(p_texto, '')), '\s+', ' ', 'g'), 40), '');
   return br_resolver(s.codigo, yo.lado, pts, c, 'disparo', lineas,
-                     case when jsonb_array_length(lineas) = 2 then 1 else 0 end, bono, txt);
+                     case when jsonb_array_length(lineas) = 2 then 1 else 0 end, bono, txt, (br_miembro(p_codigo, p_token)).apodo);
 end $$;
 
 -- Torpedo de cruce (rango 5): pega solo donde se cruzan dos rectas inclinadas. No gasta el turno.
@@ -471,7 +616,7 @@ begin
   y := yn / yd;
   if abs(x) > n or abs(y) > n then raise exception 'Las rectas se cruzan fuera del tablero.'; end if;
   return br_resolver(s.codigo, yo.lado, jsonb_build_array(jsonb_build_object('x', x, 'y', y, 'incl', true)), 2, 'torpedo',
-                     jsonb_build_array(l1, l2), 1, 0, null);
+                     jsonb_build_array(l1, l2), 1, 0, null, (br_miembro(p_codigo, p_token)).apodo);
 end $$;
 
 -- Sonar (rangos 4 y 5): cuenta los puntos de barco rival sin tocar que quedan por encima de la recta. No gasta el turno.
@@ -496,25 +641,23 @@ begin
     end loop;
   end loop;
   update br_jugadores set cartas = cartas - 1, energia = energia - 3, gasto = gasto + 3 where codigo = s.codigo and lado = yo.lado;
-  insert into br_eventos (codigo, lado, tipo, datos) values (s.codigo, yo.lado, 'sonar', jsonb_build_object('linea', l, 'cuenta', cuenta));
+  insert into br_eventos (codigo, lado, tipo, datos) values (s.codigo, yo.lado, 'sonar', jsonb_build_object('linea', l, 'cuenta', cuenta, 'por', (br_miembro(p_codigo, p_token)).apodo));
   update br_salas set version = version + 1 where codigo = s.codigo;
   return jsonb_build_object('linea', l, 'cuenta', cuenta);
 end $$;
 
 create or replace function br_pasar(p_codigo text, p_token uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare yo br_jugadores; s br_salas;
+declare s br_salas;
 begin
-  yo := br_yo(p_codigo, p_token);
-  perform br_aplicar_tiempo(yo.codigo);
-  select * into s from br_salas where codigo = yo.codigo for update;
-  if s.estado <> 'jugando' or s.turno <> yo.lado then raise exception 'No es tu turno.'; end if;
-  insert into br_eventos (codigo, lado, tipo) values (s.codigo, yo.lado, 'pasar');
+  s := br_mi_turno(p_codigo, p_token);
+  insert into br_eventos (codigo, lado, tipo, datos) values (s.codigo, s.turno, 'pasar', jsonb_build_object('por', (br_miembro(p_codigo, p_token)).apodo));
   perform br_cambiar_turno(s.codigo);
   return '{}'::jsonb;
 end $$;
 
--- Solo ocho funciones br_ quedan abiertas al navegador (info_sala, crear_sala, unirse, estado, disparar, torpedo, sonar, pasar). Las demás funciones br_ quedan
+-- Solo diez funciones br_ quedan abiertas al navegador (info_sala, crear_sala, unirse, estado, disparar, torpedo, sonar,
+-- pasar, proponer y frase). Las demás funciones br_ quedan
 -- cerradas. No toca ninguna otra función de tu proyecto.
 do $$
 declare f record;
@@ -527,8 +670,9 @@ begin
     end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'anon') then
-    execute 'grant execute on function br_info_sala(text), br_crear_sala(text, int, boolean, jsonb), br_unirse(text, text, jsonb),
+    execute 'grant execute on function br_info_sala(text), br_crear_sala(text, int, boolean, jsonb, int), br_unirse(text, text, jsonb, int),
              br_estado(text, uuid), br_disparar(text, uuid, jsonb, int, text), br_torpedo(text, uuid, jsonb),
-             br_sonar(text, uuid, jsonb), br_pasar(text, uuid) to anon, authenticated';
+             br_sonar(text, uuid, jsonb), br_pasar(text, uuid), br_proponer(text, uuid, jsonb, text), br_frase(text, uuid, int)
+             to anon, authenticated';
   end if;
 end $$;

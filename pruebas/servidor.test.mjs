@@ -53,7 +53,7 @@ test('turnos, energía, código equivocado y una sala llena', async () => {
   const info = await rpc('br_info_sala', { p_codigo: a.codigo.toLowerCase() });
   assert.equal(info.rango, 2); assert.equal(info.anfitrion, 'Ana'); assert.equal(info.estado, 'esperando');
   const b = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Beto', p_flota: limpia(G.colocarFlota(6, rngSeed(3))) });
-  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: limpia(G.colocarFlota(6, rngSeed(4))) }), /dos jugadores/);
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: limpia(G.colocarFlota(6, rngSeed(4))) }), /llena/);
   await assert.rejects(rpc('br_estado', { p_codigo: a.codigo, p_token: '00000000-0000-0000-0000-000000000000' }), /No encontré/);
   const ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
   assert.equal(ea.mi_turno, true); assert.equal(ea.yo.energia, 16); assert.equal(ea.rival.apodo, 'Beto');
@@ -159,6 +159,58 @@ test('sonar en el servidor y denominadores grandes desde el rango 4', async () =
   const c = await rpc('br_crear_sala', { p_apodo: 'Caro', p_rango: 3, p_reloj: false, p_flota: limpia(G.colocarFlota(6, rngSeed(9))) });
   await rpc('br_unirse', { p_codigo: c.codigo, p_apodo: 'Dani', p_flota: f1 });
   await assert.rejects(rpc('br_disparar', { p_codigo: c.codigo, p_token: c.token, p_lineas: [l7], p_prediccion: null, p_texto: null }), /hasta 6/);
+});
+
+test('modo equipos 2 contra 2: flota compartida, capitán que rota, propuestas y frases del equipo', async () => {
+  const a = await rpc('br_crear_sala', { p_apodo: 'Ana', p_rango: 2, p_reloj: false, p_flota: limpia(G.colocarFlota(6, rngSeed(21))), p_tam: 2 });
+  let info = await rpc('br_info_sala', { p_codigo: a.codigo });
+  assert.equal(info.tam, 2);
+  assert.deepEqual(info.equipos.map(e => [e.lado, e.libres, e.tiene_flota]), [[1, 1, true], [2, 2, false]]);
+  assert.equal(info.equipos[0].nombre, 'Equipo de Ana');
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'ana', p_flota: null, p_lado: 1 }), /apodo/);
+  const b = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Beto', p_flota: null, p_lado: 1 });
+  assert.equal(b.lado, 1); assert.equal(b.puesto, 2);
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: null, p_lado: 1 }), /completo/);
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: null, p_lado: 2 }), /flota/);
+  const c = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Caro', p_flota: limpia(G.colocarFlota(6, rngSeed(22))), p_lado: 2 });
+  let ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  assert.equal(ea.estado, 'esperando');
+  const d = await rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Dani', p_flota: null, p_lado: null });
+  assert.equal(d.lado, 2);
+  await assert.rejects(rpc('br_unirse', { p_codigo: a.codigo, p_apodo: 'Eva', p_flota: null, p_lado: null }), /llena/);
+  ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  const eb = await rpc('br_estado', { p_codigo: a.codigo, p_token: b.token });
+  assert.equal(ea.estado, 'jugando'); assert.equal(ea.soy_capitan, true); assert.equal(eb.soy_capitan, false); assert.equal(eb.mi_turno, true);
+  assert.equal(ea.segundos_turno, 60);
+  assert.deepEqual(ea.miembros, { 1: ['Ana', 'Beto'], 2: ['Caro', 'Dani'] });
+  assert.equal(ea.rival.apodo, 'Equipo de Caro');
+  assert.deepEqual(ea.yo.flota, eb.yo.flota); // la flota es del equipo
+  // Beto no dispara: propone
+  await assert.rejects(rpc('br_disparar', { p_codigo: a.codigo, p_token: b.token, p_lineas: [G.vertical(0)], p_prediccion: null, p_texto: null }), /capitán/);
+  await assert.rejects(rpc('br_proponer', { p_codigo: a.codigo, p_token: c.token, p_lineas: [G.vertical(0)], p_texto: null }), /turno de tu equipo/);
+  await rpc('br_proponer', { p_codigo: a.codigo, p_token: b.token, p_lineas: [G.conPendiente(G.fr(2), G.fr(-3))], p_texto: 'y = 2x - 3' });
+  await rpc('br_frase', { p_codigo: a.codigo, p_token: b.token, p_frase: 5 });
+  await assert.rejects(rpc('br_frase', { p_codigo: a.codigo, p_token: b.token, p_frase: 1 }), /Espera/);
+  ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  assert.equal(ea.propuestas.length, 1);
+  assert.equal(ea.propuestas[0].apodo, 'Beto'); assert.equal(ea.propuestas[0].costo, 6); assert.equal(ea.propuestas[0].texto, 'y = 2x - 3');
+  assert.equal(ea.eventos.at(-1).tipo, 'frase');
+  let ec = await rpc('br_estado', { p_codigo: a.codigo, p_token: c.token });
+  assert.equal(ec.propuestas.length, 0);
+  assert.equal(ec.eventos.filter(e => e.tipo === 'frase').length, 0); // las frases son solo del equipo
+  // Ana dispara la propuesta de Beto
+  await rpc('br_disparar', { p_codigo: a.codigo, p_token: a.token, p_lineas: ea.propuestas[0].lineas, p_prediccion: null, p_texto: ea.propuestas[0].texto });
+  ec = await rpc('br_estado', { p_codigo: a.codigo, p_token: c.token });
+  assert.equal(ec.mi_turno, true); assert.equal(ec.soy_capitan, true);
+  assert.equal(ec.eventos.at(-1).datos.por, 'Ana');
+  await rpc('br_pasar', { p_codigo: a.codigo, p_token: c.token });
+  // segundo turno del equipo 1: el capitán ahora es Beto
+  ea = await rpc('br_estado', { p_codigo: a.codigo, p_token: a.token });
+  assert.equal(ea.capitan, 2); assert.equal(ea.soy_capitan, false); assert.equal(ea.propuestas.length, 0);
+  await assert.rejects(rpc('br_pasar', { p_codigo: a.codigo, p_token: a.token }), /capitán/);
+  await rpc('br_pasar', { p_codigo: a.codigo, p_token: b.token });
+  const ed = await rpc('br_estado', { p_codigo: a.codigo, p_token: d.token });
+  assert.equal(ed.soy_capitan, true); // segundo turno del equipo 2: Dani
 });
 
 test.after(() => db.end());
