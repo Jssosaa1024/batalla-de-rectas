@@ -4,7 +4,7 @@ import { decidir, candidatas } from './ai.js';
 import { SUPABASE } from './config.js';
 
 const $ = id => document.getElementById(id);
-const COLORES = { portaaviones: '#6f86a3', fragata: '#3f9b62', submarino: '#8a5fd3', lancha: '#e0892b' };
+const COLORES = { portaaviones: '#8592a0', fragata: '#b7c4ce', submarino: '#3b4c58', lancha: '#f08a3c' };
 const DURACION = 40;
 const EN_LINEA = !!(SUPABASE && SUPABASE.url && SUPABASE.clave);
 
@@ -109,79 +109,172 @@ function segmento(l, N) {
   return [[a, m * a + b], [c, m * c + b]];
 }
 
+// ---------- dibujo naval ----------
+// Cada barco se dibuja visto desde arriba, a lo largo de sus celdas: popa en la primera, proa en la última.
+// En coordenadas locales: x va de 0 (centro de la primera celda) a len (centro de la última); y cruza el casco.
+function cascoDe(id, len) {
+  if (id === 'portaaviones') { const h = 15; return { h, d: `M -19 ${-h + 3} L -15 ${-h} L ${len + 6} ${-h} L ${len + 19} ${-h + 7} L ${len + 19} ${h - 7} L ${len + 6} ${h} L -15 ${h} L -19 ${h - 3} Z` }; }
+  if (id === 'fragata') { const h = 11; return { h, d: `M -17 ${-h + 3} L ${len * .55} ${-h} Q ${len + 12} ${-h + 1} ${len + 22} 0 Q ${len + 12} ${h - 1} ${len * .55} ${h} L -17 ${h - 3} Q -19 0 -17 ${-h + 3} Z` }; }
+  if (id === 'submarino') { const h = 9; return { h, d: `M -17 0 Q -17 ${-h} ${len * .2} ${-h} L ${len * .78} ${-h} Q ${len + 21} ${-h} ${len + 21} 0 Q ${len + 21} ${h} ${len * .78} ${h} L ${len * .2} ${h} Q -17 ${h} -17 0 Z` }; }
+  const h = 9; return { h, d: `M -15 ${-h + 1} L ${len} ${-h} Q ${len + 16} ${-h / 2} ${len + 19} 0 Q ${len + 16} ${h / 2} ${len} ${h} L -15 ${h - 1} Z` };
+}
+function detalleDe(id, len, h, mar) {
+  if (id === 'portaaviones') {
+    const isla = len * .58;
+    return `<path d="M -12 0 L ${len + 14} 0" stroke="#e9f1f6" stroke-width="1.6" stroke-dasharray="7 6" opacity=".8"/>
+      <path d="M -10 ${h - 4} L ${len * .55} ${-h + 4}" stroke="#ffd166" stroke-width="1.2" opacity=".75"/>
+      <rect x="${isla}" y="${-h - 1}" width="17" height="8" rx="1.5" fill="#46525c" stroke="#1b252d" stroke-width="1.2"/>
+      <circle cx="${isla + 12}" cy="${-h + 3}" r="2.4" fill="none" stroke="#9fe7f2" stroke-width="1.2"/>
+      ${[len * .15, len * .42, len * .85].map(x => `<path d="M ${x - 5} 5 L ${x + 5} 5 M ${x + 3} 2 L ${x + 3} 8 M ${x - 4} 3.5 L ${x - 4} 6.5" stroke="#c3ced6" stroke-width="1.6" stroke-linecap="round"/>`).join('')}`;
+  }
+  if (id === 'fragata') {
+    return `<rect x="${len * .28}" y="-6" width="${len * .4}" height="12" rx="2" fill="#8d9aa5" stroke="#26313a" stroke-width="1.1"/>
+      <rect x="${len * .4}" y="-3.5" width="7" height="7" rx="1.5" fill="#3a454e"/>
+      <path d="M ${len * .55} -9 L ${len * .55} 9" stroke="#26313a" stroke-width="1.4"/>
+      <circle cx="${len + 3}" cy="0" r="4.2" fill="#6f7c87" stroke="#26313a" stroke-width="1.1"/><path d="M ${len + 6} 0 L ${len + 15} 0" stroke="#26313a" stroke-width="2.2" stroke-linecap="round"/>
+      <circle cx="-7" cy="0" r="6.5" fill="none" stroke="#e9f1f6" stroke-width="1.2" opacity=".85"/><path d="M -9.5 -3 L -9.5 3 M -4.5 -3 L -4.5 3 M -9.5 0 L -4.5 0" stroke="#e9f1f6" stroke-width="1.1"/>`;
+  }
+  if (id === 'submarino') {
+    const v = len * .55;
+    return `<ellipse cx="${len * .45}" cy="0" rx="${len * .5 + 22}" ry="${h + 5}" fill="none" stroke="#bfe9f5" stroke-width="1" stroke-dasharray="3 5" opacity="${mar ? .35 : 0}"/>
+      <rect x="${v}" y="-4" width="17" height="8" rx="4" fill="#1d2930" stroke="#6b8796" stroke-width="1.1"/>
+      <path d="M ${v + 5} -8 L ${v + 5} 8" stroke="#6b8796" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M -13 ${-h - 3} L -6 ${-h + 1} M -13 ${h + 3} L -6 ${h - 1}" stroke="#6b8796" stroke-width="2" stroke-linecap="round"/>
+      <path d="M ${len * .05} 0 L ${len * .5} 0" stroke="#4f6573" stroke-width="1" opacity=".7"/>`;
+  }
+  return `${mar ? `<path d="M -15 -5 L -36 -13 M -15 5 L -36 13" stroke="#ffffff" stroke-width="1.6" opacity=".35" stroke-linecap="round"/>` : ''}
+    <path d="M -13 ${h - 2.5} L ${len + 6} ${h - 2.5}" stroke="#e0641f" stroke-width="2"/>
+    <path d="M ${len * .38} -6 Q ${len * .72} 0 ${len * .38} 6" fill="none" stroke="#5fc6e3" stroke-width="3" stroke-linecap="round"/>
+    <rect x="-8" y="-4" width="${len * .3 + 6}" height="8" rx="2" fill="#c9d3da" stroke="#8a969f" stroke-width="1"/>`;
+}
 function barcoSVG(b, X, Y, opts = {}) {
   const [x0, y0] = b.celdas[0], [x1, y1] = b.celdas[b.celdas.length - 1];
   const px = X(x0), py = Y(y0), qx = X(x1), qy = Y(y1);
   const len = Math.hypot(qx - px, qy - py), ang = Math.atan2(qy - py, qx - px) * 180 / Math.PI;
-  const r = 15, h = 12, col = COLORES[b.id];
-  const casco = `M ${-r} ${-h} L ${len + 2} ${-h} Q ${len + r + 9} 0 ${len + 2} ${h} L ${-r} ${h} Q ${-r - 6} 0 ${-r} ${-h} Z`;
-  let det = '';
-  if (b.id === 'portaaviones') det = `<path d="M ${-4} 0 L ${len + 4} 0" stroke-dasharray="7 6" />`;
-  if (b.id === 'fragata') det = `<rect x="${len / 2 - 11}" y="-7" width="22" height="14" rx="3" />`;
-  if (b.id === 'submarino') det = `<circle cx="${len / 2}" cy="0" r="6" /><path d="M ${len / 2} -6 L ${len / 2} -${h + 6}" />`;
-  if (b.id === 'lancha') det = `<path d="M ${len * .6} -6 L ${len + 4} 0 L ${len * .6} 6" />`;
-  const relleno = opts.hundido ? `url(#${opts.pid}h)` : col;
-  return `<g transform="translate(${px} ${py}) rotate(${ang})" filter="url(#${opts.pid}l)" style="color:${col}">
-    <path d="${casco}" fill="${relleno}" fill-opacity="${opts.hundido ? 1 : .32}" stroke="var(--ink)" stroke-width="2.2" stroke-linejoin="round"/>
-    <g fill="none" stroke="var(--ink)" stroke-width="1.8">${det}</g></g>`;
+  const { h, d } = cascoDe(b.id, len);
+  const fondo = b.id === 'submarino' ? `url(#${opts.pid}sub)` : b.id === 'lancha' ? `url(#${opts.pid}blanco)` : b.id === 'portaaviones' ? `url(#${opts.pid}cubierta)` : `url(#${opts.pid}acero)`;
+  const hundido = !!b.hundido;
+  const nuevo = hundido && opts.nuevoHundido?.includes(b.id);
+  let extra = '';
+  if (hundido) {
+    extra = `<path d="${d}" fill="#06131d" opacity=".45"/>
+      <path d="M ${len * .3} ${-h} L ${len * .38} -2 L ${len * .3} 3 L ${len * .42} ${h}" fill="none" stroke="#ff5d4a" stroke-width="1.6" opacity=".9"/>
+      ${opts.radar ? `<path d="${d}" fill="none" stroke="#ff5d4a" stroke-width="2"/>` : ''}
+      ${[len * .2, len * .6, len * .9].map((x, k) => `<circle class="burbuja" style="animation-delay:${k * .7}s" cx="${x}" cy="${(k % 2 ? 1 : -1) * (h + 4)}" r="2.2" fill="none" stroke="#bfe9f5" stroke-width="1"/>`).join('')}`;
+  }
+  return `<g transform="translate(${px} ${py}) rotate(${ang})"><g class="${nuevo ? 'hunde' : ''}" ${hundido ? 'style="filter:saturate(.25) brightness(.7)"' : ''}>
+    <path d="${d}" transform="translate(2 3)" fill="#000" opacity=".35"/>
+    <path d="${d}" fill="${fondo}" stroke="#141d24" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="${d}" fill="none" stroke="#ffffff" stroke-width=".8" opacity=".18" transform="translate(0 -1)"/>
+    ${detalleDe(b.id, len, h, !opts.radar)}
+    ${extra}</g></g>`;
 }
 
+// Un tablero: radar (aguas del rival, con barrido) o mar (tu flota, con oleaje). El plano cartesiano siempre se ve:
+// cuadrícula, ejes numerados y un punto en cada coordenada entera.
+const SIN_MOVIMIENTO = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 function dibujar(svg, o) {
-  const { N } = o, pid = svg.id;
+  const { N } = o, pid = svg.id, radar = !!o.rayados;
   const X = x => MARGEN + (x + N) * S_CELDA, Y = y => MARGEN + (N - y) * S_CELDA;
   const W = 2 * N * S_CELDA + 2 * MARGEN;
+  const cx = X(0), cy = Y(0), lado = 2 * N * S_CELDA + S_CELDA, x0 = X(-N) - S_CELDA / 2, y0 = Y(N) - S_CELDA / 2;
   svg.setAttribute('viewBox', `0 0 ${W} ${W}`);
+  const cRej = radar ? 'rgba(94,230,190,.2)' : 'rgba(220,240,255,.13)';
+  const cEje = radar ? 'rgba(140,255,215,.85)' : 'rgba(230,244,255,.75)';
+  const cTxt = radar ? '#bff7e4' : '#dcecf7';
   let h = `<defs>
-    <filter id="${pid}l" x="-10%" y="-30%" width="120%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="2.4"/></filter>
-    <pattern id="${pid}h" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="7" height="7" fill="currentColor" fill-opacity=".18"/><line x1="0" y1="0" x2="0" y2="7" stroke="currentColor" stroke-width="2.6"/></pattern>
-    <clipPath id="${pid}c"><rect x="${X(-N) - S_CELDA / 2}" y="${Y(N) - S_CELDA / 2}" width="${2 * N * S_CELDA + S_CELDA}" height="${2 * N * S_CELDA + S_CELDA}"/></clipPath>
+    <radialGradient id="${pid}fondo" cx="50%" cy="50%" r="70%">${radar
+      ? '<stop offset="0" stop-color="#0d4a3e"/><stop offset=".55" stop-color="#072b26"/><stop offset="1" stop-color="#031512"/>'
+      : '<stop offset="0" stop-color="#16639a"/><stop offset=".6" stop-color="#0c3f66"/><stop offset="1" stop-color="#06233b"/>'}</radialGradient>
+    <linearGradient id="${pid}barrido" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5ee6be" stop-opacity="0"/><stop offset="1" stop-color="#5ee6be" stop-opacity=".32"/></linearGradient>
+    <linearGradient id="${pid}acero" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3c0ca"/><stop offset=".5" stop-color="#8794a0"/><stop offset="1" stop-color="#5d6a75"/></linearGradient>
+    <linearGradient id="${pid}cubierta" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7c8893"/><stop offset=".5" stop-color="#5d6973"/><stop offset="1" stop-color="#47525b"/></linearGradient>
+    <linearGradient id="${pid}sub" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#55697a"/><stop offset=".5" stop-color="#2f3e4a"/><stop offset="1" stop-color="#1b252d"/></linearGradient>
+    <linearGradient id="${pid}blanco" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c8d2d9"/></linearGradient>
+    <radialGradient id="${pid}fuego"><stop offset="0" stop-color="#fff3b0"/><stop offset=".45" stop-color="#ffb13b"/><stop offset="1" stop-color="#ff4a2f" stop-opacity="0"/></radialGradient>
+    <clipPath id="${pid}c"><rect x="${x0}" y="${y0}" width="${lado}" height="${lado}" rx="8"/></clipPath>
   </defs>
-  <rect x="0" y="0" width="${W}" height="${W}" fill="var(--paper)"/>`;
-  const a0 = X(-N) - S_CELDA / 2, a1 = X(N) + S_CELDA / 2;
+  <rect x="0" y="0" width="${W}" height="${W}" fill="#04101a"/>
+  <rect x="${x0}" y="${y0}" width="${lado}" height="${lado}" rx="8" fill="url(#${pid}fondo)"/>`;
+  // ambiente: anillos y barrido del radar, u oleaje del mar
+  h += `<g clip-path="url(#${pid}c)">`;
+  if (radar) {
+    for (let k = 2; k <= 2 * N; k += 2) h += `<circle cx="${cx}" cy="${cy}" r="${k * S_CELDA}" fill="none" stroke="rgba(94,230,190,.1)" stroke-width="1.5"/>`;
+    const R = lado;
+    h += SIN_MOVIMIENTO ? '' : `<g class="barridoG" style="transform-box:view-box;transform-origin:${cx}px ${cy}px;animation:barrido 7s linear infinite">
+      <path d="M ${cx} ${cy} L ${cx + R} ${cy} A ${R} ${R} 0 0 0 ${cx + R * Math.cos(.6)} ${cy - R * Math.sin(.6)} Z" fill="url(#${pid}barrido)" transform="rotate(34 ${cx} ${cy})"/>
+      <path d="M ${cx} ${cy} L ${cx + R} ${cy}" stroke="#7dffd8" stroke-width="2" opacity=".45"/></g>`;
+  } else {
+    let olas = '';
+    for (let fy = y0 + 14; fy < y0 + lado; fy += 30) {
+      let d = `M ${x0 - 120} ${fy}`;
+      for (let fx = x0 - 120; fx < x0 + lado + 240; fx += 60) d += ` q 15 -6 30 0 t 30 0`;
+      olas += `<path d="${d}" fill="none" stroke="rgba(190,230,255,.09)" stroke-width="2"/>`;
+    }
+    h += `<g class="olasG" style="${SIN_MOVIMIENTO ? '' : 'animation:olas 9s linear infinite'}">${olas}</g>`;
+  }
+  h += '</g>';
+  // cuadrícula, ejes y puntos enteros
   for (let i = -N; i <= N; i++) {
     const ej = i === 0;
-    const st = ej ? 'stroke="var(--ink)" stroke-width="2.2"' : 'stroke="var(--grid2)" stroke-width="1"';
-    h += `<line x1="${X(i)}" y1="${a0}" x2="${X(i)}" y2="${a1}" ${st}/><line x1="${a0}" y1="${Y(i)}" x2="${a1}" y2="${Y(i)}" ${st}/>`;
+    const st = ej ? `stroke="${cEje}" stroke-width="2.4"` : `stroke="${cRej}" stroke-width="1"`;
+    h += `<line x1="${X(i)}" y1="${y0}" x2="${X(i)}" y2="${y0 + lado}" ${st}/><line x1="${x0}" y1="${Y(i)}" x2="${x0 + lado}" y2="${Y(i)}" ${st}/>`;
   }
-  const paso = N > 4 ? 2 : 1, fs = N > 4 ? 19 : 17;
+  for (let i = -N; i <= N; i++) for (let j = -N; j <= N; j++) h += `<circle cx="${X(i)}" cy="${Y(j)}" r="1.8" fill="${radar ? 'rgba(160,255,225,.45)' : 'rgba(230,244,255,.4)'}"/>`;
+  const paso = N > 4 ? 2 : 1, fs = N > 4 ? 18 : 17;
+  const etiqueta = (x, y, t, anc) => `<text x="${x}" y="${y}" font-size="${fs}" text-anchor="${anc}" fill="${cTxt}" stroke="#04101a" stroke-width="4" paint-order="stroke" font-family="Chakra Petch, Barlow, sans-serif" font-weight="500">${t}</text>`;
   for (let i = -N; i <= N; i++) {
     if (i === 0 || i % paso) continue;
     const t = i < 0 ? '−' + Math.abs(i) : i;
-    h += `<text x="${X(i)}" y="${Y(0) + fs + 3}" font-size="${fs}" text-anchor="middle" fill="var(--soft)" stroke="var(--paper)" stroke-width="4" paint-order="stroke">${t}</text>`;
-    h += `<text x="${X(0) - 7}" y="${Y(i) + fs / 3}" font-size="${fs}" text-anchor="end" fill="var(--soft)" stroke="var(--paper)" stroke-width="4" paint-order="stroke">${t}</text>`;
+    h += etiqueta(X(i), Y(0) + fs + 3, t, 'middle') + etiqueta(X(0) - 7, Y(i) + fs / 3, t, 'end');
   }
-  h += `<text x="${X(0) - 7}" y="${Y(0) + fs + 3}" font-size="${fs}" text-anchor="end" fill="var(--soft)">0</text>`;
-  h += `<text x="${a1 - 4}" y="${Y(0) - 8}" font-size="20" text-anchor="end" fill="var(--ink)" font-style="italic">x</text>`;
-  h += `<text x="${X(0) + 8}" y="${a0 + 16}" font-size="20" fill="var(--ink)" font-style="italic">y</text>`;
+  h += etiqueta(X(0) - 7, Y(0) + fs + 3, '0', 'end');
+  h += `<text x="${x0 + lado - 6}" y="${Y(0) - 8}" font-size="20" text-anchor="end" fill="${cEje}" font-style="italic" font-weight="700">x</text>`;
+  h += `<text x="${X(0) + 8}" y="${y0 + 18}" font-size="20" fill="${cEje}" font-style="italic" font-weight="700">y</text>`;
 
   // barcos
-  for (const b of o.barcos || []) h += barcoSVG(b, X, Y, { pid, hundido: o.rayados && b.hundido });
+  const nuevoHundido = o.animar?.hundidos || [];
+  for (const b of o.barcos || []) h += barcoSVG(b, X, Y, { pid, radar, nuevoHundido });
 
   // últimos disparos
   const lineaSVG = (l, color, extra = '') => {
-    const s = segmento(l, N);
-    if (!s) return '';
-    return `<line x1="${X(s[0][0])}" y1="${Y(s[0][1])}" x2="${X(s[1][0])}" y2="${Y(s[1][1])}" stroke="${color}" ${extra} stroke-linecap="round" clip-path="url(#${pid}c)"/>`;
+    const sg = segmento(l, N);
+    if (!sg) return '';
+    return `<line x1="${X(sg[0][0])}" y1="${Y(sg[0][1])}" x2="${X(sg[1][0])}" y2="${Y(sg[1][1])}" stroke="${color}" ${extra} stroke-linecap="round" clip-path="url(#${pid}c)"/>`;
   };
-  for (const l of o.ultimo || []) h += lineaSVG(l, 'var(--soft)', `stroke-width="2.5" opacity=".55" ${o.animar ? 'class="trazo"' : ''}`);
+  const cTiro = radar ? '#ffb84d' : '#ff7a5c';
+  for (const l of o.ultimo || []) {
+    h += lineaSVG(l, cTiro, `stroke-width="7" opacity=".18" ${o.animar ? 'class="trazo"' : ''}`);
+    h += lineaSVG(l, cTiro, `stroke-width="2.6" opacity=".85" ${o.animar ? 'class="trazo"' : ''}`);
+  }
 
-  // marcas
+  // marcas: agua, eco, tocado (fuego) y hundido
   const nuevas = new Set((o.animar?.puntos || []).map(p => G.k(p.x, p.y)));
   for (const [kk, m] of Object.entries(o.marcas || {})) {
     const [x, y] = kk.split(',').map(Number);
-    const cx = X(x), cy = Y(y), cls = nuevas.has(kk) ? ' class="pop"' : '';
-    if (m === 'agua') h += `<circle${cls} cx="${cx}" cy="${cy}" r="7" fill="none" stroke="var(--blue)" stroke-width="2.6"/>`;
-    else if (m === 'eco') h += `<g${cls} fill="none" stroke="var(--violet)" stroke-width="2.4"><circle cx="${cx}" cy="${cy}" r="6"/><circle cx="${cx}" cy="${cy}" r="12" stroke-dasharray="4 4"/><circle cx="${cx}" cy="${cy}" r="17" stroke-dasharray="3 6" opacity=".6"/></g>`;
-    else h += `<g${cls} stroke="var(--red)" stroke-width="${m === 'hundido' ? 5 : 4.5}" stroke-linecap="round"><line x1="${cx - 9}" y1="${cy - 9}" x2="${cx + 9}" y2="${cy + 9}"/><line x1="${cx + 9}" y1="${cy - 9}" x2="${cx - 9}" y2="${cy + 9}"/></g>`;
+    const px = X(x), py = Y(y), nueva = nuevas.has(kk), cls = nueva ? ' class="pop"' : '';
+    if (m === 'agua') {
+      h += `<g${cls} opacity=".8"><circle cx="${px}" cy="${py}" r="6.5" fill="none" stroke="${radar ? '#7fe9ff' : '#e9f6ff'}" stroke-width="1.8"/><circle cx="${px}" cy="${py}" r="2" fill="${radar ? '#7fe9ff' : '#e9f6ff'}"/></g>`;
+      if (nueva) h += `<circle class="onda" cx="${px}" cy="${py}" r="9" fill="none" stroke="#bff3ff" stroke-width="2"/>`;
+    } else if (m === 'eco') {
+      h += `<g${cls} fill="none" stroke="#c4a3ff" stroke-width="2.2"><circle cx="${px}" cy="${py}" r="5"/><circle cx="${px}" cy="${py}" r="11" stroke-dasharray="4 4"/><circle cx="${px}" cy="${py}" r="16" stroke-dasharray="3 6" opacity=".6"/></g>`;
+      if (nueva) h += `<circle class="onda" cx="${px}" cy="${py}" r="10" fill="none" stroke="#c4a3ff" stroke-width="2"/>`;
+    } else {
+      const hund = m === 'hundido';
+      const estrella = Array.from({ length: 16 }, (_, k) => { const a = k * Math.PI / 8, rr = k % 2 ? 5 : 12; return `${(px + rr * Math.cos(a)).toFixed(1)},${(py + rr * Math.sin(a)).toFixed(1)}`; }).join(' ');
+      h += `<g${cls}>${hund ? `<circle cx="${px}" cy="${py}" r="8.5" fill="rgba(42,12,10,0.55)" stroke="#ff5d4a" stroke-width="2"/><path d="M ${px - 4.5} ${py - 4.5} L ${px + 4.5} ${py + 4.5} M ${px + 4.5} ${py - 4.5} L ${px - 4.5} ${py + 4.5}" stroke="#ff8a75" stroke-width="2.2" stroke-linecap="round"/>`
+        : `<circle cx="${px}" cy="${py}" r="15" fill="url(#${pid}fuego)" class="fuego"/><polygon points="${estrella}" fill="#ff6a3d" stroke="#ffd166" stroke-width="1.4"/>`}</g>`;
+      if (nueva) h += `<circle class="onda" cx="${px}" cy="${py}" r="10" fill="none" stroke="#ffb84d" stroke-width="3"/>`;
+    }
   }
 
   // vista previa del disparo
   if (o.preview) {
-    if (o.preview.verRecta) for (const l of o.preview.lineas) h += lineaSVG(l, 'var(--blue)', 'stroke-width="3" stroke-dasharray="10 7"');
-    for (const [x, y] of o.preview.puntos) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="13" fill="var(--hi)" fill-opacity=".55" stroke="var(--blue)" stroke-width="2.4"/>`;
+    if (o.preview.verRecta) for (const l of o.preview.lineas) h += lineaSVG(l, '#4fd6e8', 'stroke-width="3" stroke-dasharray="10 7"');
+    for (const [x, y] of o.preview.puntos) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="12" fill="#4fd6e8" fill-opacity=".22" stroke="#4fd6e8" stroke-width="2.4"/>`;
   }
-  for (const [x, y] of o.resaltar || []) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="17" fill="none" stroke="var(--blue)" stroke-width="2.4" stroke-dasharray="5 4"/>`;
-  if (o.sel) h += `<circle cx="${X(o.sel[0])}" cy="${Y(o.sel[1])}" r="16" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="2 4"/>`;
+  for (const [x, y] of o.resaltar || []) h += `<circle cx="${X(x)}" cy="${Y(y)}" r="17" fill="none" stroke="#ffb84d" stroke-width="2.4" stroke-dasharray="5 4"/>`;
+  if (o.sel) h += `<circle cx="${X(o.sel[0])}" cy="${Y(o.sel[1])}" r="16" fill="none" stroke="#ffffff" stroke-width="2" stroke-dasharray="2 4"/>`;
   svg.innerHTML = h;
   svg._geo = { N, W };
 }
